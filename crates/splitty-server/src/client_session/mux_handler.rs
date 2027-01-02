@@ -5,6 +5,7 @@
 //! on connect with the screen list. No per-screen attach/detach — persistence
 //! is a server-mode property, not per-screen.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::RwLock;
 
@@ -56,14 +57,17 @@ struct MuxResyncMsg {
 }
 
 /// Each path of the home of the user here, the last one without links: that is
-/// what a shell in it has as its working directory.
-fn home_paths() -> Vec<String> {
-    let home = dirs::home_dir();
-    let ways = home
-        .iter()
-        .flat_map(|home| splitty_core::config::ways_to(home));
-    let ways = ways.filter_map(|way| way.into_os_string().into_string().ok());
-    ways.filter(|way| viewer_path_is_valid(way)).collect()
+/// what a shell in it has as its working directory. None without such a folder.
+fn home_paths(home: &Path) -> Option<Vec<String>> {
+    let named = |path: PathBuf| {
+        let path = path.into_os_string().into_string().ok()?;
+        viewer_path_is_valid(&path).then_some(path)
+    };
+    let real = home.canonicalize().ok().filter(|real| real.is_dir())?;
+    let real = named(real)?;
+    let ways = splitty_core::config::ways_to(home).into_iter();
+    let ways = ways.filter_map(named).filter(|way| *way != real);
+    Some(ways.chain([real.clone()]).collect())
 }
 
 impl MuxHandler {
@@ -115,7 +119,8 @@ impl MuxHandler {
             ..
         } = &mut welcome
         {
-            *home = home_paths();
+            let paths = dirs::home_dir().and_then(|home| home_paths(&home));
+            *home = paths.unwrap_or_default();
             if self.agents && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
                 capabilities.push("agent-tabs-v1".into());
                 for cli in splitty_core::mux::effect_runner::installed_agents() {
@@ -724,6 +729,35 @@ impl MuxHandler {
 mod tests {
     use super::*;
     use crate::client_session::Message;
+
+    /// What a home is not, nobody is told as one.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_is_a_folder_with_each_path_of_it() {
+        use std::os::unix::fs::symlink;
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path().canonicalize().unwrap();
+        let at = |path: &str| directory.join(path);
+        let text = |path: &str| at(path).to_str().unwrap().to_owned();
+        for folder in ["data/me", "odd\nname"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        std::fs::write(at("file"), "").unwrap();
+        for (link, to) in [("me", "data/me"), ("odd", "odd\nname"), ("round", "round")] {
+            symlink(at(to), at(link)).unwrap();
+        }
+        for (home, paths) in [
+            ("data/me", Some(vec!["data/me"])),
+            ("me", Some(vec!["me", "data/me"])),
+            ("file", None),
+            ("gone", None),
+            ("odd", None),
+            ("round", None),
+        ] {
+            let paths = paths.map(|paths| paths.into_iter().map(text).collect::<Vec<_>>());
+            assert_eq!(home_paths(&at(home)), paths, "{home}");
+        }
+    }
 
     /// The welcome's capabilities, in the order servers have sent them.
     #[tokio::test]

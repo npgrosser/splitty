@@ -185,6 +185,7 @@ impl Workspace {
         let chosen = self.chosen_entries(key).into_iter();
         let directory = self.folder_path(key)?;
         Some(Explorer {
+            connection: self.execution_token(key.source_id()),
             directory: directory.to_owned(),
             home: self.home_at(key.source_id(), Some(directory)),
             chosen: chosen.map(Into::into).collect(),

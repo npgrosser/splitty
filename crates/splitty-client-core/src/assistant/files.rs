@@ -7,6 +7,7 @@ use super::scene::exact;
 use crate::document::entries::{split, Outcome, Step};
 use crate::external_links::{below_home, LinkedFile, UserHome};
 use crate::transfers::reason;
+use crate::workspace::SourceToken;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -19,10 +20,15 @@ const MAX_ALL: usize = 16_000;
 const MOST_NAMED: usize = 5;
 /// So much of each of these.
 const MAX_SHOWN: usize = 300;
+/// Two files of the same name could not be told apart there.
+const WHOSE: &str = "The Splitty on that computer does not say which home is that of the user";
 
 /// What a file explorer shows, as its computer has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Explorer {
+    /// The connection to its computer. What was wanted on one is nothing for the
+    /// next, where the user can be somebody else.
+    pub connection: Option<SourceToken>,
     pub directory: String,
     /// What the model knows as `~` there.
     pub home: UserHome,
@@ -121,26 +127,30 @@ fn given(path: &str, field: &str) -> Result<String, String> {
     Ok(path.to_owned())
 }
 
-/// Whether skills change with this entry: it is in their folder, or their folder
-/// is in it. `skills` is where they are, as far as that is known.
+/// Whether skills change with this entry: it is in their folder, or on the way
+/// there. `skills` is each way to them, as far as that is known.
 pub(super) fn holds_skills(path: &str, skills: &[String]) -> bool {
-    // Neither a file system that takes `A` for `a` nor a `.` in a path shall
-    // matter here.
-    let small = |path: &str| {
-        let plain = UserHome::default().whole(path, Some("/"));
-        let path = plain.as_deref().unwrap_or(path);
-        path.trim_end_matches('/').to_lowercase()
+    // No file system that takes `A` for `a` shall matter here.
+    let path = path.to_lowercase();
+    let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let is_on = |way: &String| {
+        let way = way.to_lowercase();
+        let mut there = Vec::new();
+        // Also over what a `..` leaves again: it can be a link.
+        let leads_over = way.split('/').any(|part| {
+            match part {
+                "" | "." => {}
+                ".." => _ = there.pop(),
+                part => there.push(part),
+            }
+            there == parts
+        });
+        leads_over || parts.starts_with(&there)
     };
-    let path = small(path);
-    let is_in = |inner: &str, outer: &str| {
-        let rest = inner.strip_prefix(outer);
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    let mut skills = skills.iter().map(|skills| small(skills));
     let holds = [".config", "application support", "splitty"];
-    skills.any(|skills| is_in(&skills, &path) || is_in(&path, &skills))
+    skills.iter().any(is_on)
         || super::gate::names_skills(&path)
-        || holds.contains(&path.rsplit('/').next().unwrap_or_default())
+        || parts.last().is_some_and(|last| holds.contains(last))
 }
 
 fn no_path(path: &str) -> String {
@@ -236,8 +246,16 @@ impl Files {
         arguments: &Value,
         explorer: &Explorer,
     ) -> Result<Self, String> {
+        if called != "download" && !explorer.home.is_known {
+            return Err(format!("{WHOSE}. Only the user can change files there"));
+        }
         let field = |field: &str| given(text(arguments, field)?, field);
         let path = |name: &str| explorer.at(&field(name)?);
+        // A link can lead there, and nobody could tell it from the folder.
+        let stays = |path: &String| match explorer.home.short(path) == "~" {
+            true => Err("The home folder itself stays where it is".to_owned()),
+            false => Ok(()),
+        };
         Ok(match called {
             "download" => Self::Download(explorer.those(arguments)?),
             "move_files" => {
@@ -247,6 +265,7 @@ impl Files {
                 if those.paths.is_empty() {
                     return Err("They are in that folder already".into());
                 }
+                those.paths.iter().try_for_each(stays)?;
                 Self::Move { those, folder }
             }
             "rename_file" => {
@@ -254,10 +273,9 @@ impl Files {
                 if name.contains('/') {
                     return Err("A name has no / in it. `move_files` puts it elsewhere".into());
                 }
-                Self::Rename {
-                    path: path("path")?,
-                    name,
-                }
+                let path = path("path")?;
+                stays(&path)?;
+                Self::Rename { path, name }
             }
             _ => Self::NewFolder(path("path")?),
         })
@@ -331,15 +349,18 @@ impl LastMove {
         format!("take the last move or new name back: {back}")
     }
 
-    /// Why nobody can decide about it, since it is too much to read.
-    pub fn is_too_much(&self) -> Option<String> {
-        (self.label().chars().count() > MAX_ALL).then(|| {
-            format!(
-                "The last move was about {} files, too many to name here. The user can take it \
-                 back with the command",
+    /// Why only the user can take it back: nobody else could say which files it is
+    /// about, or nobody would read all of them.
+    pub fn is_unclear(&self) -> Option<String> {
+        let why = match self.home.is_known {
+            false => WHOSE.to_owned(),
+            true if self.label().chars().count() > MAX_ALL => format!(
+                "The last move was about {} files, too many to name here",
                 self.steps.len()
-            )
-        })
+            ),
+            true => return None,
+        };
+        Some(format!("{why}. The user can take it back with the command"))
     }
 
     pub(super) fn touches(&self) -> Vec<String> {
@@ -382,6 +403,7 @@ mod tests {
 
     fn explorer(directory: &str, chosen: &[&str]) -> Explorer {
         Explorer {
+            connection: None,
             directory: directory.into(),
             home: home(),
             chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
@@ -499,26 +521,50 @@ mod tests {
     fn a_step_goes_by_no_guess_of_the_home() {
         let mut shown = explorer("/home/you/app", &[]);
         shown.home = UserHome::new(&[], Some(&shown.directory));
-        let rename = |path: &str| {
-            let arguments = json!({"path": path, "name": "b"});
-            Files::from_call("rename_file", &arguments, &shown)
+        let load = |path: &str| {
+            let arguments = json!({"paths": [path]});
+            Files::from_call("download", &arguments, &shown)
         };
         for path in ["~", "~/a.md", "~/app/a.md"] {
-            let error = rename(path).unwrap_err();
+            let error = load(path).unwrap_err();
             assert!(error.contains("Begin in the folder"), "{path}: {error}");
+        }
+        for (called, arguments) in [
+            ("rename_file", json!({"path": "a.md", "name": "b"})),
+            ("move_files", json!({"paths": ["a.md"], "folder": "docs"})),
+            ("new_folder", json!({"path": "docs"})),
+        ] {
+            let error = Files::from_call(called, &arguments, &shown).unwrap_err();
+            assert!(error.contains("Only the user"), "{called}: {error}");
         }
         for (path, whole) in [
             ("a.md", "/home/you/app/a.md"),
             ("~a.md", "/home/you/app/~a.md"),
         ] {
-            let Ok(Files::Rename { path, .. }) = rename(path) else {
+            let Ok(Files::Download(those)) = load(path) else {
                 panic!("{path}");
             };
-            assert_eq!(path, whole);
+            assert_eq!(those.paths, [whole]);
         }
         // To look at something it is enough, and nobody reads the name.
         assert_eq!(shown.file("~/a.md").unwrap().path, "/home/you/a.md");
         assert_eq!(shown.describe(), "file explorer in \"~/app\"");
+    }
+
+    /// `/home/me` can be a link to it, and both are `~`.
+    #[test]
+    fn the_home_itself_stays_where_it_is() {
+        let mut shown = explorer("/srv", &[]);
+        shown.home = UserHome::new(&["/home/me".into(), "/data/me".into()], None);
+        for path in ["~", "/home/me", "/data/me"] {
+            for (called, arguments) in [
+                ("rename_file", json!({"path": path, "name": "b"})),
+                ("move_files", json!({"paths": ["a", path], "folder": "b"})),
+            ] {
+                let error = Files::from_call(called, &arguments, &shown).unwrap_err();
+                assert!(error.contains("stays"), "{path}: {error}");
+            }
+        }
     }
 
     #[test]
@@ -556,6 +602,15 @@ mod tests {
             (
                 "/home/me/prefs",
                 Some("/home/me/x/.././prefs/assistant/skills"),
+                true,
+            ),
+            // A link there has led on before `..` has left it.
+            ("/home/me/now", Some("/home/me/now/../own/skills"), true),
+            ("/home/me/now/a", Some("/home/me/now/../own/skills"), false),
+            ("/home/me/own", Some("/home/me/now/../own/skills"), true),
+            (
+                "/home/me/own/skills/a",
+                Some("/home/me/now/../own/skills"),
                 true,
             ),
             (
@@ -622,7 +677,7 @@ mod tests {
         assert_eq!(ways.collect::<Vec<_>>(), ["in \"~\"", "in \"/home/you\""]);
         let names = ["\"b.md\" becomes \"a.md\""];
         assert!(renamed.back().iter().all(|back| back.names == names));
-        assert_eq!(renamed.is_too_much(), None);
+        assert_eq!(renamed.is_unclear(), None);
 
         // They are counted as they are read.
         let long = (0..600).map(|n| {
@@ -631,9 +686,9 @@ mod tests {
                 &format!("/b/日本語の名前{n}"),
             )
         });
-        assert_eq!(last(long.collect()).is_too_much(), None);
+        assert_eq!(last(long.collect()).is_unclear(), None);
         let many = (0..3000).map(|n| step(&format!("/a/{n}"), &format!("/b/{n}")));
-        let why = last(many.collect()).is_too_much().unwrap();
+        let why = last(many.collect()).is_unclear().unwrap();
         assert!(why.contains("3000 files"), "{why}");
     }
 

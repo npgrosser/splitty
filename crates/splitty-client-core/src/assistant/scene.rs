@@ -219,9 +219,14 @@ impl Scene {
     /// told of them, for a call that it has made since.
     pub fn with_explorers(mut self, known: &[(PaneKey, Explorer)]) -> Self {
         let panes = self.screens.iter_mut().flat_map(|screen| &mut screen.panes);
-        for pane in panes.filter(|pane| matches!(pane.content, Content::Explorer(_))) {
-            let known = known.iter().find(|(key, _)| *key == pane.key);
-            pane.content = match known {
+        for pane in panes {
+            let Content::Explorer(now) = &pane.content else {
+                continue;
+            };
+            let is_it = |(key, it): &&(PaneKey, Explorer)| {
+                *key == pane.key && it.connection == now.connection
+            };
+            pane.content = match known.iter().find(is_it) {
                 Some((_, known)) => Content::Explorer(known.clone()),
                 None => Content::Unseen,
             };

@@ -1588,10 +1588,15 @@ impl SourceRuntime {
                         .map(str::to_owned)
                         .collect();
                     workspace.set_capabilities(self.capabilities.clone());
-                    let home = json["homePaths"].as_array().into_iter().flatten();
-                    let home = home.filter_map(|path| path.as_str());
-                    let home = home.filter(|path| splitty_core::mux::viewer_path_is_valid(path));
-                    workspace.set_home_paths(home.take(64).map(str::to_owned).collect());
+                    let is_valid = |path: &&str| splitty_core::mux::viewer_path_is_valid(path);
+                    let home = json["homePaths"]
+                        .as_array()
+                        .filter(|paths| paths.len() <= 64);
+                    let home = home.into_iter().flatten().map(|path| path.as_str());
+                    // An odd one says that the others are no better.
+                    let home = home.map(|path| path.filter(is_valid).map(str::to_owned));
+                    let home = home.collect::<Option<Vec<_>>>();
+                    workspace.set_home_paths(home.unwrap_or_default());
                     let offered = |name: &str| capability::offered(json, name);
                     workspace.set_templates_supported(offered(capability::SERVER_TEMPLATES));
                     workspace.set_viewers_supported(offered(capability::VIEWER));

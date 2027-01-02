@@ -945,7 +945,7 @@ impl Workspace {
         job.takes_any &= job.agreed.is_some_and(is_now) && window.is_window_active();
         if job.action == Action::Run(KeyCommand::UndoMove) {
             let last = self.voice_scene(cx).last_move;
-            if let Some(why) = last.and_then(|last| last.is_too_much()) {
+            if let Some(why) = last.and_then(|last| last.is_unclear()) {
                 return self.assistant_reports(job.report(), Err(why), window, cx);
             }
         }
@@ -1334,8 +1334,15 @@ impl Workspace {
             }
             Action::View { pane, what } => self.view_beside(pane, what, cx),
             Action::Files {
-                pane, home, what, ..
+                pane,
+                connection,
+                home,
+                what,
+                ..
             } => {
+                if self.execution_token(pane.source_id()) != *connection {
+                    return Err("Its computer was connected anew since then".into());
+                }
                 self.mark(Target::Pane(pane.clone()), cx);
                 self.with_files(pane, what, home.clone(), cx)
             }

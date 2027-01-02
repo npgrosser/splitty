@@ -689,6 +689,87 @@ fn a_path_means_the_same_in_every_explorer() {
     script.join().unwrap();
 }
 
+/// assistant, A Fixed Set Of Actions (A host is connected anew): the user can be
+/// somebody else there by then, so a yes from before is nothing for it.
+#[test]
+fn a_step_is_nothing_for_the_next_connection() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        let list = told(&mind.asked().await).join("\n");
+        assert!(list.contains("pane p2 file explorer in"), "{list}");
+        let named = json!({"pane": "p2", "path": "~/a.md", "name": "b.md"});
+        let rename = act("c1", "rename_file", "Aufräumen", false, named);
+        mind.respond("r1", [rename]).await;
+        let mut news = String::new();
+        while !news.contains("Problem: Its computer was connected anew") {
+            news = told(&mind.asked().await).join("\n");
+            mind.respond("r2", []).await;
+        }
+        tells.send(()).unwrap();
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let (screen, _) = model.ui_test_remote_viewer_fixture("devbox").unwrap();
+        let host = screen.source_id();
+        // What the service says at the begin of each connection.
+        let begins = |model: &mut WindowWorkspace, home: &str| {
+            let all = [capability::VIEWER_FILES, capability::VIEWER_TREES];
+            model.ui_test_reviews(host);
+            model.ui_test_capabilities(host, &all);
+            model.ui_test_capabilities(model.lifecycle_token().source_id(), &all);
+            model.ui_test_home(host, &[home]);
+            model.source_mut(host).unwrap().select_tab("v1");
+            model.select(model.lifecycle_token(), &screen).unwrap();
+            model.projection(WindowId::FIRST).unwrap()
+        };
+        let receiver = setup(window, &view, begins(&mut model, "/home/me"));
+        let mut shop = Shop {
+            window,
+            view,
+            receiver,
+            revision: 4,
+            opened: Vec::new(),
+            did: Vec::new(),
+        };
+        let shows = |shop: &mut Shop, home: &str| {
+            update(shop.window, &shop.view, |w, window, cx| {
+                w.select("v1", window, cx);
+                w.sync_viewers(cx);
+            });
+            let error = String::new();
+            let code = "not_a_file".into();
+            shop.reads("v1", ViewerContent::Failed { code, error });
+            let it = shop.comes("the explorer", |shop| shop.explorers().pop());
+            assert_eq!(it.1.home.whole("~", None).as_deref(), Some(home));
+        };
+        shows(&mut shop, "/home/me");
+        pass(shop.window, 1000);
+        let mut settings = typing();
+        settings.asks = Asks::Always;
+        let _directory = speech(shop.window, &service, Some(key()), settings);
+        shop.asks_for("räum hier auf");
+        shop.comes("the question", |shop| {
+            (!asks(shop.window, &shop.view).is_empty()).then_some(())
+        });
+
+        model.ui_test_reconnecting(host).unwrap();
+        model.ui_test_reached(host).unwrap();
+        model.ui_test_viewer_returned(host).unwrap();
+        let next = begins(&mut model, "/root");
+        update(shop.window, &shop.view, |w, window, cx| {
+            w.reconcile(next, window, cx);
+        });
+        shows(&mut shop, "/root");
+        pass(shop.window, 400);
+        click(shop.window, "assistant-confirm");
+        shop.comes("the end", |_| is_told.try_recv().ok());
+        assert!(shop.did.is_empty(), "{:?}", shop.did);
+    });
+    script.join().unwrap();
+}
+
 /// assistant, What Waits For The User (More than anybody reads): nobody decides
 /// about what they cannot read, and it does not happen.
 #[test]

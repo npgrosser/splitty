@@ -124,6 +124,7 @@ mod tests {
         let pane = SourceWorkspace::new(Uuid::new_v4()).pane_key("p1");
         let at = |n: usize| {
             let explorer = Explorer {
+                connection: None,
                 directory: format!("/srv/{n}"),
                 home: UserHome::default(),
                 chosen: Vec::new(),

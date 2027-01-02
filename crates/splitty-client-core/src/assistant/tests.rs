@@ -28,6 +28,7 @@ fn terminal(title: &str, is_busy: bool) -> Content {
 /// An explorer in which the user has chosen these.
 fn explorer(chosen: &[&str]) -> Content {
     Content::Explorer(Explorer {
+        connection: None,
         directory: "/home/me/code/shop".into(),
         home: UserHome::new(&["/home/me".into()], None),
         chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
@@ -182,9 +183,15 @@ fn the_list_tells_what_is_chosen_in_an_explorer() {
     let now = scene.clone();
     assert_ne!(now.explorers(), known);
     assert_eq!(now.clone().with_explorers(&known).explorers(), known);
-    // One that it did not know of by then means nothing.
+    // One that it did not know of by then means nothing, and neither does one on
+    // another connection.
+    let mut before = known.clone();
+    before[0].1.connection = Some(SourceWorkspace::new(Uuid::new_v4()).source_token());
+    for known in [&[][..], &before] {
+        let unseen = now.clone().with_explorers(known);
+        assert_eq!(unseen.screens[0].panes[1].content, Content::Unseen);
+    }
     let unseen = now.with_explorers(&[]);
-    assert_eq!(unseen.screens[0].panes[1].content, Content::Unseen);
     let ids = described(&scene);
     for (name, arguments) in [
         ("new_folder", json!({"pane": "p2", "path": "/w/new"})),
@@ -539,6 +546,7 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     let does = |what: Files| {
         Ok(Action::Files {
             pane: pane.clone(),
+            connection: None,
             folder: "/home/me/code/shop".into(),
             home: UserHome::new(&["/home/me".into()], None),
             what,

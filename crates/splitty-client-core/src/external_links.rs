@@ -240,7 +240,7 @@ pub struct UserHome {
     /// Each path of it, the last one without links.
     paths: Vec<String>,
     /// The service there has named it. Otherwise it is a guess, which is enough
-    /// to show something and not to change it.
+    /// to show something.
     pub is_known: bool,
 }
 
@@ -258,13 +258,18 @@ impl UserHome {
         }
     }
 
-    /// A path as they are told it.
+    /// A path as they are told it. Where nobody knows which home is that of the
+    /// user, each one can be, and is told as if it were.
     pub fn short(&self, path: &str) -> String {
-        let below = |home: &String| {
-            let rest = path.strip_prefix(home.as_str())?;
+        let below = |home: &str| {
+            let rest = path.strip_prefix(home)?;
             (rest.is_empty() || rest.starts_with('/')).then_some(rest)
         };
-        match self.paths.iter().find_map(below) {
+        let rest = match self.is_known {
+            true => self.paths.iter().find_map(|home| below(home)),
+            false => home_of(path).and_then(below),
+        };
+        match rest {
             Some(rest) => format!("~{rest}"),
             None => path.to_owned(),
         }

@@ -2643,6 +2643,7 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             folder,
             home,
             what,
+            ..
         } => {
             let at = |path: &String| exactly(path, folder, home);
             let (what, paths) = match what {

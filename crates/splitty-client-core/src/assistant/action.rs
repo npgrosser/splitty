@@ -5,7 +5,7 @@ use super::{commands, is_same, settings, Files, Outcome};
 use crate::external_links::{LinkedFile, UserHome, WebUrl};
 use crate::keymap::Command;
 use crate::settings::SettingsField;
-use crate::workspace::{MovePlacement, PaneKey, ScreenKey};
+use crate::workspace::{MovePlacement, PaneKey, ScreenKey, SourceToken};
 use serde_json::Value;
 use splitty_core::assistant_skills::{self, Skill};
 use std::time::Duration;
@@ -192,6 +192,8 @@ pub enum Action {
     /// this folder when that was wanted.
     Files {
         pane: PaneKey,
+        /// The connection that it was wanted on.
+        connection: Option<SourceToken>,
         folder: String,
         /// What the model knows as `~` there.
         home: UserHome,
@@ -812,6 +814,7 @@ impl Action {
                 };
                 Self::Files {
                     pane,
+                    connection: explorer.connection,
                     folder: explorer.directory.clone(),
                     home: explorer.home.clone(),
                     what: Files::from_call(called, arguments, explorer)?,
