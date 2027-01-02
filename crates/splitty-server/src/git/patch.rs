@@ -79,10 +79,13 @@ impl Patch {
         if section.left_out.is_some() {
             return;
         }
+        // A header has room of its own, or the file would lose its name.
+        let is_change = section.header.is_some();
         section.left_out = if section.text.len() + line.len() > FILE_BYTES {
             Some(LeftOut::TooLarge)
-        } else if used.0 + section.text.len() + line.len() > CHANGES_BYTES
-            || used.1 + section.lines >= CHANGES_LINES
+        } else if is_change
+            && (used.0 + section.text.len() + line.len() > CHANGES_BYTES
+                || used.1 + section.lines >= CHANGES_LINES)
         {
             Some(LeftOut::NoRoom)
         } else {
@@ -240,6 +243,50 @@ mod tests {
         assert_eq!((files.files.len(), left_out), (7, 3));
         assert!(text.contains("Not shown: the comparison has no room"));
         assert_eq!(files.files[6].added, 1);
+    }
+
+    /// viewer-panes, Repository diffs (More changes than a comparison holds).
+    #[test]
+    fn a_file_keeps_its_name_where_no_room_for_changes_is_left() {
+        let filled = |bytes: bool| {
+            let mut patch = Patch::default();
+            if bytes {
+                for at in 0..3 {
+                    feed(&mut patch, &section(&format!("f{at}"), 1, FILE_BYTES - 200));
+                }
+                patch.end_file();
+                let rest = CHANGES_BYTES - patch.text.len() - section("full", 1, 0).len();
+                feed(&mut patch, &section("full", 1, rest));
+            } else {
+                let header = section("full", 0, 0).lines().count();
+                feed(&mut patch, &section("full", CHANGES_LINES - header, 1));
+            }
+            patch
+        };
+        for bytes in [true, false] {
+            let mut patch = filled(bytes);
+            feed(&mut patch, &section("next", 1, 1));
+            feed(
+                &mut patch,
+                "diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n",
+            );
+            feed(&mut patch, &section("last", 1, 1));
+            let (_, files, unlisted) = read(patch);
+            let found: Vec<_> = (files.files.iter())
+                .map(|file| (file.name(), file.left_out))
+                .skip_while(|(name, _)| *name != "full")
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("full", false),
+                    ("next", true),
+                    ("mode", false),
+                    ("last", true)
+                ]
+            );
+            assert_eq!(unlisted, 0);
+        }
     }
 
     #[test]

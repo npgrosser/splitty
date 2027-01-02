@@ -108,7 +108,7 @@ impl PaletteList {
         match self {
             Self::Commands => "Type a command or a web address…",
             Self::Recent(recents) => recents.asks_for(),
-            Self::Starts(_) => "Type the name of a branch or a folder…",
+            Self::Starts(starts) => starts.asks_for(),
         }
     }
 

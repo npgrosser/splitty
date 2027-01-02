@@ -230,10 +230,11 @@ fn a_tick_holds_as_long_as_the_changes_of_its_file() {
 #[test]
 fn the_files_are_beside_the_patch_where_there_is_room() {
     with_comparison(|v| {
+        let long = "n".repeat(100);
         v.arrive(
             "1",
             &format!(
-                "{}{}{}",
+                "{}{}{}diff --git a/src/{long} b/src/{long}\nindex 1..2 100644\nNot shown: x\n",
                 heading(Some((1, 0))),
                 file("src/a", 1, "a"),
                 file("src/b", 1, "b")
@@ -243,6 +244,8 @@ fn the_files_are_beside_the_patch_where_there_is_room() {
         v.draw();
         let (files, patch) = (bounds(v, "diff-file-1"), bounds(v, "diff-layout"));
         assert!(files.right() < patch.left(), "{files:?} {patch:?}");
+        let (file, left_out) = (bounds(v, "diff-file-2"), bounds(v, "diff-left-out-2"));
+        assert!(left_out.right() <= file.right(), "{left_out:?} {file:?}");
         v.click("diff-file-1");
         v.window.simulate_resize(size(px(900.), px(700.)));
         v.draw();

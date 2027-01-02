@@ -7018,6 +7018,116 @@ fn the_branch_in_a_chat_leads_to_its_folder() {
     });
 }
 
+/// agent-session-view, The branch of a conversation (The agent has committed
+/// its work, A service without branch comparisons).
+#[test]
+fn the_branch_in_a_chat_says_how_much_has_changed_on_it() {
+    use agentctl_protocol::Status;
+    use gpui_kit::WindowVisibility;
+    use splitty_client_core::agent::Checkout;
+    use splitty_client_core::native_workspace::{CheckoutQuestion, Summary};
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let show = |window: &mut VisualTestContext, branch: &str, status: Status| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let change = |f: &mut Frame| {
+                        f.sessions[0].cwd = Some("/w/fix".into());
+                        f.sessions[0].state.status = status;
+                        f.checkout = Some(Checkout {
+                            name: branch.into(),
+                            detached: false,
+                        });
+                    };
+                    p.frame_fixture(change, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let mut asked = || {
+            let all = std::iter::from_fn(|| receiver.try_recv().ok());
+            all.filter_map(|command| match command.kind() {
+                Command::AskCheckout(CheckoutQuestion::Summary {
+                    directory,
+                    base: None,
+                    reply,
+                }) => Some((directory.clone(), reply.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let look = |window: &mut VisualTestContext, looks: bool| {
+            window.simulate_visibility_change(WindowVisibility::Visible);
+            match looks {
+                true => window.update(|window, _| window.activate_window()),
+                false => window.deactivate_window(),
+            }
+            pass(window, 2000);
+        };
+        look(window, true);
+        show(window, "fix", Status::Idle);
+        assert!(asked().is_empty(), "this service does not count");
+        update(window, &view, |workspace, _, _| {
+            let source = workspace.selected_model().unwrap().source_token();
+            let model = workspace.model.as_mut().unwrap();
+            model.ui_test_capabilities(source.source_id(), &["branch-changes-v1"]);
+        });
+        look(window, false);
+        show(window, "feat/other", Status::Idle);
+        assert!(asked().is_empty(), "nobody sees the chat");
+
+        // Each occasion is one question: the chat comes on display, another
+        // branch and the end of a turn.
+        look(window, true);
+        let [(folder, reply)] = &asked()[..] else {
+            panic!("one question");
+        };
+        assert_eq!(folder, "/w/fix");
+        reply.try_send(Err("busy".to_owned())).unwrap();
+        show(window, "feat/other", Status::Idle);
+        show(window, "feat/other", Status::Idle);
+        let [(_, reply)] = &asked()[..] else {
+            panic!("another try");
+        };
+        let counted = |files| Summary {
+            files,
+            added: 120,
+            removed: 34,
+            ..Default::default()
+        };
+        let answer = |window: &mut VisualTestContext, reply: &mpsc::Sender<_>, answer| {
+            reply.try_send(answer).unwrap();
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.debug_bounds("agent-branch-amount").is_some()
+        };
+        assert!(answer(window, reply, Ok(counted(4))));
+        for status in [Status::Busy, Status::Busy] {
+            show(window, "feat/other", status);
+        }
+        assert!(asked().is_empty(), "nobody asks during a turn");
+        show(window, "feat/other", Status::Idle);
+        let [(_, reply)] = &asked()[..] else {
+            panic!("one question");
+        };
+        assert!(
+            window.debug_bounds("agent-branch-amount").is_some(),
+            "the last numbers stand meanwhile"
+        );
+        assert!(!answer(window, reply, Err("git_timeout".to_owned())));
+        assert!(window.debug_bounds("agent-checkout").is_some());
+        show(window, "main", Status::Idle);
+        let [(_, reply)] = &asked()[..] else {
+            panic!("one question");
+        };
+        assert!(!answer(window, reply, Ok(counted(0))));
+    });
+}
+
 /// agent-session-view, From the branch to its folder (The chat is closed, A
 /// floating group).
 #[test]

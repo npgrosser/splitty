@@ -1638,10 +1638,14 @@ With `viewer-changes-v1` a `viewer.read` carrying `changes` compares the
 pane's file, or the folder or child that `browse` names, with the last
 commit. The service (`client_session/viewer/changes.rs`, `git.rs`) uses the
 private Git directory of comparisons. `git status` decides the status, and a
-modified, deleted or conflicted file adds its own patch. The version of a
+modified, deleted or conflicted file adds its own patch. With `since`
+(`branch-changes-v1`) the comparison begins where the branch did: what differs
+from that commit comes from `git diff`, and the status only adds new and
+conflicted files. The version of a
 file's answer starts with a digest of the metadata that decides it: the file,
-the index, the configuration, the ignore and attribute files above it, and
-the commit of `HEAD`. A question with a matching digest is answered without a
+the index, the configuration, the ignore and attribute files above it, the
+commit of `HEAD`, and with `since` those of the branches that its start depends
+on. A question with a matching digest is answered without a
 process, so the window can ask about a shown file every five seconds. The
 question names the document version it is about, and the service refuses to
 compare any other.
@@ -1693,6 +1697,22 @@ settings enter the fresh configuration. No patch body goes into a snapshot. Olde
 The mux parser maps source rows of Git output and regular .patch and .diff files to both sides.
 The desktop aligns adjacent edits and virtualizes the selected file. Review targets keep their
 source positions and record the path, side and side line. A quote cannot move across files or sides.
+
+With `branch-changes-v1` a comparison can begin where the branch did. `splitty_server::git` owns
+repositories: `repository.rs` finds them and runs Git on the private directory, which has an object
+directory of its own too, `fork.rs` takes the nearest of the main branches and the last commit that both
+have, and `patch.rs` writes the result with a heading that names both, and names a file whose changes
+have no room. New files go into the private index with the ID of the empty file, so Git compares them
+like any other and writes no object. `worktrees.rs` reads the other checkouts from Git's own files. In the
+record `branch` stands beside `diff`, because earlier versions refuse unknown fields within it. An
+operation that opens such a review gets the top folder of the checkout before it reaches the reducer
+(`git::at_top`), and `set_comparison` changes what a pane compares while its annotations stay.
+`git.summary` and `git.choices` (`client_session/checkout.rs`) answer about a folder without a pane.
+
+In the window `workspace/viewer/checkout.rs` says what is compared and leads to other starts, for a
+review through its record and for the marks of an explorer in that pane alone. The chat asks for the
+amount of changes on its branch (`agent/chat/amount.rs`) when it comes on display, when the branch
+changes and when a turn ends. Ticks of seen files are digests of their patches in the window's memory.
 
 A viewer pane (`viewer-panes`) is a pane of the role `viewer` with a `viewer` record and no session: `PaneState::viewer` names its document, a file on the server's machine (`source.kind` `file`, an absolute path) or a text the server keeps for it (`source.kind` `text`, a title, the text and, for a text the window renders as Markdown, `format` `markdown`), the terminal it was last opened from (`originPaneId`), the viewer pane whose document opened it, if one did (`openerPaneId`), and a `revision`. The screen op `open_viewer` adds one next to an anchor pane. Its placement reuses the slot insertion of `split_pane` (directions, beside a pane of the root layout) and `new_tab` (`tab`, and any placement beside a floating pane, since floating entries hold no splits), and it has no effects. As a tab it goes right after the anchor, where `new_tab` appends (`TabPlace`). Where a window names the pane without `beside`, as for the file explorer from the menu for new tabs, it is the last one too. Without `newPaneId`, which the CLI omits and a window for a file, page or comparison that may be open already, a file that a viewer pane of the screen already shows selects the first such pane, raises its revision and takes the anchor's origin instead of adding another, and a further document of a terminal joins the first viewer opened from it that stands in another slot than the terminal, at the end and whatever its placement (`viewer_beside_terminal`): where the user dragged one document of a terminal, the next ones follow. The CLI's placement is `tab`, so without such a place a document is a tab of its terminal. A viewer pane that leaves its slot as the active pane gives way to the document it was opened from, or else to the terminal it came from (`show_opened_from`). With `replace`, which only `splitty review --text` sends, a text goes to the first viewer pane of the screen in layout order that shows a text of the same title and origin: the pane takes the text, raises its revision and becomes its slot's active pane, keeping its annotations; without such a pane the op adds one. The reducer checks file paths with the same pure rule as the read and the editor request (`mux::viewer_path_is_valid`), so no viewer pane names a path that cannot be read. Splits and tabs from a viewer pane start a terminal in its directory, through the existing fallback of `create_terminal_pane` to the source pane's `cwd`. The client session handler nudges the other clients after `open_viewer` and after a `close_pane` that ended no session, since neither has effects that would.
 

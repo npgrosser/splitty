@@ -3,7 +3,7 @@
 ### Requirement: The branch of a conversation
 The chat SHALL show the Git branch that is checked out in the folder of its conversation, and the name of the folder when that is a repository or worktree without a branch. The machine on which the agent runs SHALL read it, from Git's files and without running Git or a program that the repository configures, and the chat SHALL follow a change within a few seconds. Outside a repository, and with a host that does not report it, the chat SHALL show neither. The name SHALL be plain text without control characters.
 
-Where the service of the agent's machine announces `branch-changes-v1`, the chat SHALL show beside the branch how much has changed on it, with the numbers of a comparison from the branch. It SHALL ask for them when the chat comes on display, when the branch or the folder changes and when a turn ends, and not in between. A question that fails SHALL leave the branch without numbers.
+Where the service of the agent's machine announces `branch-changes-v1`, the chat SHALL show beside the branch how much has changed on it, with the numbers of a comparison from the branch. It SHALL ask for them when the chat comes on display, when the branch or the folder changes and when a turn ends, and in between only to repeat a question for which the service was busy. Any other failure SHALL leave the branch without numbers.
 
 #### Scenario: An agent in a worktree
 - **WHEN** the conversation's folder is a linked worktree of the branch `fix/export`, or a folder inside it

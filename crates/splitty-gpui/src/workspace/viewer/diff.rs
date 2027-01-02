@@ -575,11 +575,13 @@ impl Workspace {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (added, removed) = view.counts();
-        let seen = view.seen(&entry.seen).count();
-        let mut facts = super::checkout::facts(&view.heading);
-        if seen > 0 {
-            facts.push(format!("{seen} seen"));
-        }
+        let amount = match (view.seen(&entry.seen).count(), count) {
+            (0, 1) => "1 file".into(),
+            (0, _) => format!("{count} files"),
+            (seen, _) => format!("{seen} of {count} files seen"),
+        };
+        let left_out = (view.patch.files.iter()).filter(|file| file.left_out);
+        let facts = super::checkout::facts(&view.heading, left_out.count());
         let files = key.clone();
         let summary = div()
             .flex()
@@ -596,11 +598,7 @@ impl Workspace {
                     .debug_selector(|| "diff-files".into())
                     .xsmall()
                     .ghost()
-                    .label(if count == 1 {
-                        "1 file".into()
-                    } else {
-                        format!("{count} files")
-                    })
+                    .label(amount)
                     .disabled(count < 2)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let entry = this.viewers.get_mut(&files);
@@ -612,10 +610,19 @@ impl Workspace {
             )
             .children(line_counts(added, removed, theme.success, theme.danger))
             .children((!facts.is_empty()).then(|| {
+                let last = facts.len() - 1;
+                let facts = facts.into_iter().enumerate().map(move |(at, fact)| {
+                    let end = if at < last { " ·" } else { "" };
+                    div().max_w_full().truncate().child(fact + end)
+                });
                 div()
                     .debug_selector(|| "diff-facts".into())
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .gap_x_1()
                     .text_color(muted)
-                    .child(facts.join(" · "))
+                    .children(facts)
             }));
         let stack = div().flex().flex_col().flex_none().child(summary);
         if !view.listing {
@@ -709,7 +716,7 @@ impl Workspace {
                     .gap_2()
                     .cursor_pointer()
                     .when(is_seen, |row| row.opacity(0.55))
-                    .child(div().flex_none().max_w_full().truncate().child(name))
+                    .child(div().flex_initial().min_w_0().truncate().child(name))
                     .child(
                         div()
                             .flex_1()
@@ -725,7 +732,13 @@ impl Workspace {
                         theme.danger,
                     ))
                     .when(file.left_out, |row| {
-                        row.child(div().text_color(theme.warning).child("not shown"))
+                        row.child(
+                            div()
+                                .debug_selector(move || format!("diff-left-out-{at}"))
+                                .flex_none()
+                                .text_color(theme.warning)
+                                .child("not shown"),
+                        )
                     })
                     .tooltip({
                         let name = whole_name(file);

@@ -32,6 +32,7 @@ Where the repository knows no commit that both branches have, the answer is a fa
 - `GitComparison` gains `branch: true`, alone for the rule above or with `base` for a named branch. `branch` excludes `staged`.
 - In the stored record `branch` lies beside `diff`, not inside it. Earlier services and clients refuse unknown fields inside `diff`, and a record that a service does not know costs it the whole workspace after a downgrade. Without the field they show an ordinary comparison.
 - The operation `set_comparison` replaces `staged`, `base` and `branch` of a comparison pane together. It raises the revision and keeps the annotations, which are anchored again in the new patch. Reopening an identical comparison still selects its pane. The directory stays: another worktree is another review, with comments of its own, and opens with `open_viewer` beside the pane. While a process waits for the review of the pane the operation is refused, like the replacement of a text, since the answer would judge what that process never showed. Only a window sends it.
+- The record of such a comparison names the top folder of the checkout, which the service looks up before the operation reaches the reducer, in at most a second. Otherwise the explorer in `src` and a terminal in the folder above would open two reviews of the same changes, with comments apart. Comparisons without `branch` keep the folder that they were opened with.
 - "Not committed" is `branch` with the base `HEAD`: unlike `base: "HEAD"` alone it holds new files with their content.
 - The patch begins with lines of the form `Untracked: …` that comparisons already have: `Branch:`, `Since:` with name and commit, `Commits:` and `Behind:`, an `Other:` for each further candidate, and `Unlisted:` with the number of files that not even their names have room for. What the pane says about the comparison therefore always fits the patch in view. Earlier clients skip lines before the first file.
 - `viewer.read` takes `changes.since: { base?: string }` for a file or folder. Without `since` the last commit counts, as before. The stamp of a file's answer covers the question and the refs that the fork depends on. A folder's answer also says what its entries compare with, in the form of the summary below.
@@ -41,7 +42,7 @@ Where the repository knows no commit that both branches have, the answer is a fa
 
 ### Limits
 
-A file with more than 2 MiB of changes keeps its header and one line, `Not shown: …`, that says so. A comparison has at most 8 MiB, 200,000 lines and 5,000 files, the limits of what reads it, so that one file with many short lines hides the others as little as a large one. A file that no longer fits is treated alike, while smaller ones after it still fit. 1 MiB is kept for the names of such files, and what has no room even there is counted. New files follow the same limits, and beyond 2,048 of them only their names are listed. A new file that cannot be read and a repository inside this one are named with that reason.
+A file with more than 2 MiB of changes keeps its header and one line, `Not shown: …`, that says so. A comparison has at most 8 MiB, 200,000 lines and 5,000 files, the limits of what reads it, so that one file with many short lines hides the others as little as a large one. A file that no longer fits is treated alike, while smaller ones after it still fit. 1 MiB is kept for the names of such files, also of those that come after all room for changes is used up, and what has no room even there is counted. The window says how many files it does not show. New files follow the same limits, and beyond 2,048 of them only their names are listed. A new file that cannot be read and a repository inside this one are named with that reason.
 
 Git treats files above a threshold as binary. The threshold rises from 2 to 8 MiB, the size of what a viewer pane shows, so that a small edit in a large file shows as that edit.
 
@@ -62,13 +63,14 @@ The service checks each path before it goes into the index, by size, kind and wh
 - While a process waits for the review the menu is off, since the service would refuse the change.
 - The list of files stands beside the patch where the pane is wide enough, and above it otherwise. It names the file first and then its folder, because a narrow column cuts off the end.
 - The ticks of a pane are digests of files' patches in the window's memory. A digest leaves out the line numbers and the IDs of the contents, so it holds when the changes only move or the comparison begins at another commit. A file that is known by its ID alone, such as a picture, keeps that. Files that are only named have none and offer no tick.
-- The explorer has one line for Git in a repository: branch, what the marks compare with, number of changed files, and the way to the review. The default there is the last commit: while somebody reads and edits, that is what "changed" means. The choice belongs to the pane and lasts as long as it does.
-- The chat asks for the summary when it comes on display, when the branch changes and when a turn ends, not in between.
+- The explorer has one line for Git in a repository, below its list and preview: branch, what the marks compare with, number of changed files, and the way to the review. The default there is the last commit: while somebody reads and edits, that is what "changed" means. The choice belongs to the pane and lasts as long as it does, also when the host was away. The same menu as in a review changes it, without the worktrees, since an explorer goes to one by its path.
+- The chat asks for the summary when it comes on display, when the branch or the folder changes and when a turn ends, not in between. The last numbers stand until the next come. Where the service is busy it asks again with the next news of the agent.
+- Questions about a checkout wait in the client until the service takes them, two at a time, and a question that nobody waits for any more is dropped.
 - The menu of the branch in the chat and the terminal's Review Changes open the same comparison. With a service that lacks the capability they open what they did before.
 
 ### Ownership
 
-`splitty_server::git` owns repositories: finding them, the private metadata, running Git, the rule for the fork, status and patches. It has errors of its own. Viewer reads, the two messages and the CLI are its callers. The window's part is in `viewer/changes.rs`, `viewer/diff.rs` and a new `viewer/checkout.rs`; the explorer only shows what they give it.
+`splitty_server::git` owns repositories: finding them, the private metadata, running Git, the rule for the fork, status and patches. It has errors of its own. Viewer reads, the two messages and the CLI are its callers. The window's part is in `viewer/changes.rs`, `viewer/diff.rs`, a new `viewer/checkout.rs` and `agent/chat/amount.rs`; the line of the explorer is drawn around its view, which knows nothing of it.
 
 ## Risks / Trade-offs
 

@@ -7,6 +7,7 @@ mod changes;
 mod checkout;
 pub(super) use checkout::{Start, Starts};
 mod diff;
+pub(super) use diff::line_counts;
 mod edit;
 pub(super) mod find;
 mod folder;
@@ -1432,30 +1433,31 @@ impl Workspace {
             Some(entry) => match (&entry.shown, &entry.failure) {
                 (_, Some(failure)) => {
                     let again = key.clone();
+                    let choices = div().flex().flex_wrap().items_center().gap_2();
                     div()
                         .flex()
                         .flex_col()
                         .items_start()
                         .child(notice(failure.clone().into()))
                         .child(
-                            div()
-                                .id(SharedString::from(format!("viewer-again-{key}")))
-                                .ml(chrome_rems(14.))
-                                .px(chrome_rems(8.))
-                                .py(chrome_rems(4.))
-                                .rounded(chrome_rems(colors.corner(4.)))
-                                .edged(colors, Relief::Raised)
-                                .text_size(chrome_rems(12.))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(rgba(colors.hover_overlay)))
-                                .child("Read again")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.viewer_read_again(&again, cx)
-                                })),
-                        )
-                        .children(
-                            self.instead_of_branch(&key, cx)
-                                .map(|instead| instead.m(chrome_rems(14.))),
+                            choices
+                                .px(chrome_rems(14.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("viewer-again-{key}")))
+                                        .px(chrome_rems(8.))
+                                        .py(chrome_rems(4.))
+                                        .rounded(chrome_rems(colors.corner(4.)))
+                                        .edged(colors, Relief::Raised)
+                                        .text_size(chrome_rems(12.))
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(rgba(colors.hover_overlay)))
+                                        .child("Read again")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.viewer_read_again(&again, cx)
+                                        })),
+                                )
+                                .children(self.instead_of_branch(&key, cx)),
                         )
                         .into_any_element()
                 }

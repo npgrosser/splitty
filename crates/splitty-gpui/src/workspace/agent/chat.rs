@@ -1,6 +1,7 @@
 //! Presentation only. The worker reads and pairs native records. Messages go
 //! through the terminal.
 pub(super) mod activity;
+pub(super) mod amount;
 mod completion;
 pub(super) mod dispatch;
 mod files;

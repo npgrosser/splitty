@@ -529,6 +529,7 @@ impl Workspace {
                     cx.notify();
                 }
                 panel.sync_limits(prefs.agent_limits, visible, cx);
+                panel.sync_amount(visible, cx);
             });
         }
     }
@@ -731,6 +732,7 @@ pub(super) struct Panel {
     goal_open: bool,
     todos_open: bool,
     limits: chat::limits::Watch,
+    amount: chat::amount::Amount,
     show_subagent_results: bool,
     show_chat_events: bool,
     /// The background shell whose output is on display.
@@ -922,6 +924,7 @@ impl Panel {
             goal_open: false,
             todos_open: false,
             limits: Default::default(),
+            amount: Default::default(),
             show_subagent_results: true,
             show_chat_events: true,
             shell: None,
@@ -1183,6 +1186,7 @@ impl Panel {
         self.answered |= self.frame.ready && !self.unknown();
         self.follow_shown(cx);
         self.follow_limits();
+        self.follow_amount(cx);
         self.report(cx);
         self.scan(cx);
         self.review();

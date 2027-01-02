@@ -4,7 +4,7 @@
 
 - [x] 1.1 `splitty_server::git` owns repositories: finding them, the private metadata, running Git, and errors of its own. The changes of files and folders move there. Unit tests cover the settings that remain, a split index and an edit in the second of the commit.
 - [x] 1.2 The rule for the start of a branch. Unit tests over temporary repositories cover *The nearest main branch*, *The other branch goes on*, *Everything is merged* and *No common commit*, with packed refs, a detached head, a missing `origin`, a shallow clone, an unborn branch and a linked worktree.
-- [x] 1.3 The patch of a branch with new files and its limits. Unit tests cover *Commits, edits and new files*, *One file is too large*, *A misleading name* and a repository that keeps every byte and time (*New files in a comparison*).
+- [x] 1.3 The patch of a branch with new files and its limits. Unit tests cover *Commits, edits and new files*, *One file is too large*, *More changes than a comparison holds*, *A misleading name* and a repository that keeps every byte and time (*New files in a comparison*).
 - [x] 1.4 Marks since the start of the branch. A unit test covers *Since the branch began* with conflicts and the stamp; in-process tests over the wire cover it again, with *Everything is committed*.
 - [x] 1.5 `branch` in the record beside the comparison. A unit test reads the output with the earlier shape (*An earlier version reads the workspace*).
 - [x] 1.6 `set_comparison`. Unit tests of the reducer cover *Another base* and *Somebody waits for the review*; an in-process test covers *From a process in a pane*.
@@ -23,18 +23,23 @@
 
 ## 4. Explorer
 
-- [ ] 4.1 A review keeps the top folder of its checkout, wherever in it it was opened. A unit test covers *From a folder inside*, with a folder outside a repository; an in-process test covers both ways to open it.
-- [ ] 4.2 The line about the branch, and marks since its start. View tests extend those of the marks: the choice, a file that is open, another folder, a host that is back, the way to the review and *A service without branch comparisons*.
+- [x] 4.1 A review keeps the top folder of its checkout, wherever in it it was opened. A unit test covers *From a folder inside*, with a folder outside a repository; an in-process test covers both ways to open it.
+- [x] 4.2 The line about the branch, and marks since its start. View tests extend those of the marks: the choice, a file that is open, another folder, a host that is back, the way to the review and *A service without branch comparisons*.
 
 ## 5. Chat
 
-- [ ] 5.1 The amount of changes at the branch. A view test covers *The agent has committed its work* with the occasions, a failure and *A service without branch comparisons*.
+- [x] 5.1 The amount of changes at the branch. A view test covers *The agent has committed its work* with the occasions, a busy service, a failure and *A service without branch comparisons*.
 
 ## 6. Documents
 
-- [ ] 6.1 `docs/files-and-editors.md`, `docs/agent-sessions.md`, `docs/architecture.md`, `architecture/*.c4`, `openspec/open-decisions.md`.
+- [x] 6.1 `docs/files-and-editors.md`, `docs/agent-sessions.md`, `docs/guide.md`, `docs/cli.md`, `docs/agent-instructions.md`, `docs/architecture.md`, `docs/native-ui-handoff.md`, `architecture/*.c4`, `openspec/open-decisions.md`.
 
-## 7. Completion
+## 7. In the app
 
-- [ ] 7.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
-- [ ] 7.2 `scripts/check.py`.
+- [x] 7.1 Use it in the Linux app on a display of its own, with a worktree that has commits, edits, a new file and one that is too large, and a stand-in for an agent: both ways to the review, the other starts, two widths beside the wide one, a second round after a tick, the explorer and the numbers after a turn.
+- [ ] 7.2 Use it on Windows with a repository in WSL, on macOS and on a host.
+
+## 8. Completion
+
+- [ ] 8.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [ ] 8.2 `scripts/check.py`.

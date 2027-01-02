@@ -29,6 +29,13 @@ pub(in crate::workspace) struct Starts {
 }
 
 impl Starts {
+    pub(in crate::workspace) fn asks_for(&self) -> &'static str {
+        match self.is_review {
+            true => "Type the name of a branch or a folder…",
+            false => "Type the name of a branch…",
+        }
+    }
+
     /// What the list says while it is empty.
     pub(in crate::workspace) fn says(&self) -> &'static str {
         match &self.found {
@@ -129,10 +136,15 @@ fn branch_label(standing: &Standing) -> [AnyElement; 2] {
 }
 
 /// How far both branches have gone since, and what has no room in the list.
-pub(super) fn facts(heading: &Heading) -> Vec<String> {
+pub(super) fn facts(heading: &Heading, left_out: usize) -> Vec<String> {
     let since = heading.standing.since.as_ref();
     let ahead = since.filter(|since| since.ahead > 0);
     let behind = since.filter(|since| since.behind > 0);
+    let left_out = match left_out {
+        0 => None,
+        1 => Some("1 file is not shown".to_owned()),
+        more => Some(format!("{more} files are not shown")),
+    };
     let unlisted = match heading.unlisted {
         0 => None,
         1 => Some("1 more file is not listed".to_owned()),
@@ -140,6 +152,7 @@ pub(super) fn facts(heading: &Heading) -> Vec<String> {
     };
     (ahead.map(|since| commits(since.ahead)).into_iter())
         .chain(behind.map(|since| format!("{} has {} more", since.name, commits(since.behind))))
+        .chain(left_out)
         .chain(unlisted)
         .collect()
 }
@@ -192,6 +205,20 @@ impl StartMenu {
 }
 
 impl Workspace {
+    /// Asks the service of a source about a checkout. The channel of the
+    /// question closes where it does not answer any.
+    pub(in crate::workspace) fn ask_checkout(
+        &mut self,
+        source: SourceToken,
+        question: CheckoutQuestion,
+    ) {
+        let model = self.model.as_ref();
+        if model.is_some_and(|model| model.compares_branches(source.source_id())) {
+            let command = WorkerCommand::new(source, Command::AskCheckout(question));
+            let _ = self.commands.try_send(command);
+        }
+    }
+
     pub(super) fn compares_branches(&self, key: &PaneKey) -> bool {
         let model = self.model.as_ref();
         model.is_some_and(|model| model.compares_branches(key.source_id()))
@@ -247,7 +274,10 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(chrome_rems(4.));
+            .gap(chrome_rems(4.))
+            .when(standing.is_some(), |label| {
+                label.text_color(rgb(self.appearance.secondary))
+            });
         let label = match standing {
             Some(standing) => label.children(branch_label(standing)),
             None => label.child(
@@ -453,7 +483,7 @@ impl Workspace {
             found: None,
             _answer: waiting,
         };
-        self.send_captured(compared.source, Command::AskCheckout(question), cx);
+        self.ask_checkout(compared.source, question);
         self.open_palette(PaletteList::Starts(starts), window, cx);
     }
 
@@ -517,7 +547,13 @@ impl Workspace {
     }
 
     fn start_choice(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-        Button::new(id).small().outline().label(label.into())
+        let label = label.into();
+        let text = div().text_size(chrome_rems(12.)).child(label.clone());
+        Button::new(id)
+            .small()
+            .outline()
+            .accessibility_label(label)
+            .child(text)
     }
 }
 
@@ -556,16 +592,21 @@ mod tests {
             "1 commit and what is not committed, since this branch left main at 01234567"
         );
 
-        let facts = |ahead, behind, unlisted| {
-            facts(&Heading {
+        let facts = |ahead, behind, left_out, unlisted| {
+            let heading = Heading {
                 standing: standing(ahead, behind),
                 unlisted,
-            })
+            };
+            facts(&heading, left_out)
         };
-        assert_eq!(facts(1, 0, 0), ["1 commit"]);
+        assert_eq!(facts(1, 0, 0, 0), ["1 commit"]);
         assert_eq!(
-            facts(0, 2, 1),
-            ["main has 2 commits more", "1 more file is not listed"]
+            facts(0, 2, 3, 1),
+            [
+                "main has 2 commits more",
+                "3 files are not shown",
+                "1 more file is not listed"
+            ]
         );
     }
 }

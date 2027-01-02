@@ -153,6 +153,9 @@ pub fn prepare_diff(
         .to_str()
         .ok_or_else(|| CliError::Usage("The folder must be valid UTF-8".into()))?
         .to_owned();
+    // As the service names it too, which the user reads.
+    let top = crate::git::top(&directory).filter(|_| branch);
+    let directory = top.unwrap_or(directory);
     let diff = splitty_core::mux::diff::Comparison {
         directory,
         base,
@@ -278,6 +281,11 @@ mod tests {
 
         let branch = prepare(None, false, true).unwrap();
         assert_eq!(branch.path, "Branch changes (work)");
+        let repo = crate::git::testing::Repo::new();
+        repo.write("src/file", "1\n");
+        let inside = repo.root.join("src");
+        let inside = prepare_diff(&inside, None, false, true, "s", "p", false).unwrap();
+        assert_eq!(inside.path, "Branch changes (repo)");
         assert_eq!(
             branch.op["source"],
             json!({"kind": "diff", "directory": "/work", "base": null, "staged": false,

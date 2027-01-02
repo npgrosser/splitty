@@ -371,6 +371,24 @@ A page pane shows a web page in the same engines, with rules of its own
   and the store of a host lasts only from macOS 14 on. A page's own requests to another
   port of `localhost` reach the window's computer, as in the system browser.
 
+## Reviewing a branch
+
+`branch-changes-v1`; [Files and editors](files-and-editors.md#review-changes) describes the use,
+`viewer-panes` and `mux-protocol` the guarantees.
+
+- `workspace/viewer/checkout.rs` knows what a pane compares, for reviews and explorers alike,
+  and holds the button, the menu and the list behind it. The list is the panel of the command
+  palette with other entries (`PaletteList`).
+- What the window says about a comparison comes from the patch or the list in view, not from
+  the record or the choice: those can already be about the next one.
+- A tick is a digest of a file's patch without its line numbers. Whatever changes how a patch
+  is written changes the ticks, so leave out of the digest what is no change of the file.
+- The line of an explorer is drawn around its view (`render_viewer`), which knows nothing of it.
+- Whatever asks the service about a checkout goes through `Workspace::ask_checkout`. The answer
+  comes on the channel of the question, which closes where the service does not know it.
+- The view tests in `running/tests/comparisons.rs` and `running/tests/changes.rs` answer for the
+  service.
+
 ## Editing in a file pane
 
 `viewer-write-v1`; [Files and editors](files-and-editors.md) describes the use, `viewer-panes`

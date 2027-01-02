@@ -82,6 +82,11 @@ The window SHALL let the user change what a comparison pane compares: the whole 
 - **WHEN** a generated file has 3 MiB of changes and two others have a few lines
 - **THEN** the comparison shows the two others, and names the generated one as not shown
 
+#### Scenario: More changes than a comparison holds
+- **GIVEN** a branch whose changes fill a comparison before its last files
+- **WHEN** it is compared
+- **THEN** every one of these files is named as not shown or counted, and the last one with room keeps its changes
+
 #### Scenario: Only what is not committed
 - **WHEN** the user switches the review of a branch to what is not committed
 - **THEN** the same pane shows the changes since the last commit, and its annotations remain

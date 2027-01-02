@@ -222,8 +222,11 @@ At the other end of that line, beside **Activity**, stands the Git branch on whi
 agent works. It tells agents in several worktrees apart. In a worktree without a branch
 it is the name of the folder. Rest the pointer on it to see the full path.
 
+Beside the branch stand the lines added and removed on it since it left the main branch,
+whether or not they are committed. They are counted anew after each turn of the agent.
+
 Click the branch to open a terminal in that folder, beside the agent or in a new tab, to
-review the changes there or to copy the path. **Open Terminal in Agent's Folder** in the
+[review the changes](files-and-editors.md#review-changes) of the branch or to copy the path. **Open Terminal in Agent's Folder** in the
 command palette opens one beside the agent, and you can give it a key. When the chat is
 closed, or does not know the folder, it takes the one of the program in the terminal.
 

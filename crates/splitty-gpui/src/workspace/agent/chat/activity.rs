@@ -1,7 +1,9 @@
 //! Conversation-scoped activity. OS parentage and the native delegation
 //! graph are independent, and neither implies that a turn is still running.
+use super::amount::in_words;
 use super::*;
 use crate::workspace::commands::FolderAction;
+use crate::workspace::viewer::line_counts;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -730,7 +732,14 @@ impl Panel {
     fn checkout_view(&self, checkout: &worker::Checkout, cx: &mut Context<Self>) -> Div {
         let folder = self.folder();
         let place = folder.as_deref().map(|folder| format!(" in {folder}"));
-        let place = place.unwrap_or_default();
+        let amount = self.amount();
+        let place = match amount {
+            Some(amount) => format!("{}: {}", place.unwrap_or_default(), in_words(amount)),
+            None => place.unwrap_or_default(),
+        };
+        let theme = cx.theme();
+        let (added, removed) = amount.map_or((0, 0), |it| (it.added, it.removed));
+        let counts = line_counts(added, removed, theme.success, theme.danger);
         let (icon, tip) = match checkout.detached {
             true => (IconName::Folder, format!("No branch is checked out{place}")),
             false => (
@@ -761,6 +770,14 @@ impl Panel {
                             .truncate()
                             .child(checkout.name.clone()),
                     )
+                    .children(amount.map(|_| {
+                        caption(cx)
+                            .debug_selector(|| "agent-branch-amount".into())
+                            .flex()
+                            .flex_none()
+                            .gap_1()
+                            .children(counts)
+                    }))
                     .when(folder.is_some(), |row| {
                         row.child(
                             Icon::new(IconName::ChevronUp)
@@ -770,7 +787,8 @@ impl Panel {
                         )
                     }),
             );
-        let place = div().min_w_0().max_w(chrome_rems(220.));
+        let width = if amount.is_some() { 290. } else { 220. };
+        let place = div().min_w_0().max_w(chrome_rems(width));
         if folder.is_none() {
             return place.child(button);
         }

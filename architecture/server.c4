@@ -43,6 +43,9 @@ model {
     }
 
     client_session -> git 'Comparisons, changes of files and folders, summaries and choices of a checkout'
+    service -> git 'The top folder of the checkout, for a review that a process opens'
+    cli -> git 'The top folder of the checkout, for the name of a review'
+    control -> git 'Open the review of a real repository in tests'
     git -> splitty.core.mux 'The comparison, its heading and the limits of a patch; rules for paths and names of branches'
     git -> splitty.core.protocol 'Changes of files and folders, summaries and choices, with their limits'
     client_session -> splitty.remote.hosts 'Atomic private writes of the shared host port catalog'

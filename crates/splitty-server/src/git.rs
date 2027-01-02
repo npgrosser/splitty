@@ -444,8 +444,14 @@ fn within<T>(
     })
 }
 
-/// Has an operation that opens the review of a branch name the top folder of the
-/// checkout, wherever in that it is opened. The review is about all of it, so
+/// The top folder of the checkout around `directory`.
+pub(crate) fn top(directory: &str) -> Option<String> {
+    let top = Layout::find(&folder(directory).ok()?).ok()?.root;
+    (top.to_str().map(str::to_owned)).filter(|path| viewer_path_is_valid(path))
+}
+
+/// Has an operation that opens the review of a branch name the [`top`] folder,
+/// wherever in the checkout it is opened. The review is about all of it, so
 /// there is one, with one set of comments.
 pub(crate) async fn at_top(op: &mut Value) {
     let source = op.get("source").filter(|source| source["branch"] == true);
@@ -454,10 +460,7 @@ pub(crate) async fn at_top(op: &mut Value) {
         return;
     };
     let directory = directory.to_owned();
-    let top = tokio::task::spawn_blocking(move || {
-        let top = Layout::find(&folder(&directory).ok()?).ok()?.root;
-        (top.to_str().map(str::to_owned)).filter(|path| viewer_path_is_valid(path))
-    });
+    let top = tokio::task::spawn_blocking(move || top(&directory));
     // What is wrong with a folder the comparison says. One that does not answer
     // must not hold up the other operations.
     if let Ok(Ok(Some(top))) = tokio::time::timeout(Duration::from_secs(1), top).await {
