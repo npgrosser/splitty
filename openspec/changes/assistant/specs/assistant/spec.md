@@ -52,11 +52,15 @@ The assistant SHALL stand as an island above the panes, or in the pinned drawer,
 - **THEN** the island is still at that edge
 
 ### Requirement: Answers Outlast Their Goal
-What the assistant tells the user SHALL be shown apart from its goals, and where all of it is listed with what it is the answer to. An answer SHALL stay until there was time to read it, by its length and from when it came into view, and for as long as the user points at it. Then it SHALL go by itself, also where it ends with a question that nothing waits for. The same SHALL hold for a problem. Where the user has to set something right, such as the key, the assistant SHALL go on telling of that: in the drawer with the problem itself, and as an island with its sign. All answers SHALL be within reach, also after the panel was closed, until the user clears them, turns the assistant off or ends the application. It SHALL NOT be written to a file.
+What the assistant tells the user SHALL be shown apart from its goals, and where all of it is listed with what it is the answer to. An answer SHALL stay until there was time to read it, by its length and from when it came into view, and for as long as the user points at it. Then it SHALL fade and go by itself, slowly enough that the user can still point at it, which SHALL bring it back in full and keep it for a while after the pointer has left. That SHALL hold also where it ends with a question that nothing waits for. The same SHALL hold for a problem. Where the user has to set something right, such as the key, the assistant SHALL go on telling of that: in the drawer with the problem itself, and as an island with its sign. All answers SHALL be within reach, also after the panel was closed, until the user clears them, turns the assistant off or ends the application. It SHALL NOT be written to a file.
 
 #### Scenario: The next question
 - **WHEN** the user has an answer and asks for something else
 - **THEN** the new answer stays, the old one goes once there was time to read it, and both are among all messages
+
+#### Scenario: Pointing at an answer that fades
+- **WHEN** an answer has begun to fade and the user points at it
+- **THEN** it is there in full for as long as they point at it and a few seconds more, and fades again after that
 
 ### Requirement: Listening As In A Conversation
 While it listens, the assistant SHALL take everything that is said without a call and without a key, and SHALL begin with a request without waiting for the end of the conversation. The user SHALL be able to go on speaking while it works, to add to a request, to correct it, and to have several under way. Whether it listens as soon as it is open SHALL be a setting. Holding its key for longer than 180 ms SHALL let it listen for as long as the key is down. Words that are typed SHALL be taken in every state. The panel SHALL show that it hears and which goals it makes of the words, and the recognized words themselves only where the user has switched that on.

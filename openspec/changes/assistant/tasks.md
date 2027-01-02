@@ -31,13 +31,14 @@
 - [x] 3.18 List beside the pill what it works on, and let the user turn that off. A view test covers the list, its end, typing on, putting it away, the next goal and the setting.
 - [x] 3.20 Let a click on the microphone in the pill and a tap of the key pause only the listening. View tests cover the pill at both edges, work that goes on, the key tapped and held during a pause, a dictation meanwhile, the setting, and those who only type.
 - [x] 3.21 Tell it the inbox of agents from the same list as the Agents menu, and let it go to the next one. A unit test covers the line of the list and its order; view tests cover that it agrees with the count of the menu, and one agent that finished out of sight beside one that was seen.
+- [x] 3.22 Let answers and problems fade once they were read, and come back below the pointer. View tests cover the time before, the fading, the pointer on it and after it, a problem, the drawer and less motion.
 - [x] 3.19 Let the user choose between fast and standard. A unit test covers the tier of tasks and checks, a view test the setting. Measure both with the service.
 - [x] 3.13 Let the user choose how much it asks. Unit tests cover each form in which an agent is told something; view tests cover a message that waits beside a command that does not, a change in the same breath, and a model that wants to ask less.
 - [x] 3.14 Let it look something up on the web. Unit tests cover the request, the answer without the marks of the service, more searches than there is room for, the setting and the gate; a view test covers another goal meanwhile, a step that was wanted too early, and a link below the answer. Try it with the service.
 - [x] 3.15 Add up what the service costs, where the user wants that. Unit tests cover the events of the service, days, purposes, prices and an unreadable file; a view test covers a dictation with the setting on and off.
 - [x] 3.16 Let the user write down how their own tools are used. Unit tests cover reading folders that are skills and those that are none, the example, writing and names that lead elsewhere, and who decides; an in-process test covers both operations; view tests cover a skill that is read when it is needed, one that is written after a change, and the settings.
-- [x] 3.22 Let it work with files in an explorer, and compare with a branch that the user names. Unit tests cover the calls, why they are refused, what is judged, paths, and the names of branches and worktrees; view tests cover what is chosen in an explorer, a move that is taken back, downloads, comparisons, a question about files and an upload that the user chooses. The service names the home of its user when a connection begins, and with the skills each link on the way to them; an in-process and a unit test cover that.
-- [ ] 3.23 Try the sentences about files and branches in `docs/assistant-sentences.md` with the service.
+- [x] 3.23 Let it work with files in an explorer, and compare with a branch that the user names. Unit tests cover the calls, why they are refused, what is judged, paths, and the names of branches and worktrees; view tests cover what is chosen in an explorer, a move that is taken back, downloads, comparisons, a question about files and an upload that the user chooses. The service names the home of its user when a connection begins, and with the skills each link on the way to them; an in-process and a unit test cover that.
+- [ ] 3.24 Try the sentences about files and branches in `docs/assistant-sentences.md` with the service.
 
 ## 4. Documents
 
@@ -66,7 +67,13 @@
   - The builder is a Claude model. A GPT model reviewed the uncommitted change on `54cc450c`. Its probe: a hidden agent finishes twice between two turns. Expected: the line of the inbox goes out again. Observed: it did not, since an answer about agents alone told the model nothing.
   - Lead decision: confirmed and fixed, each such answer is noticed now. The view test covers it and fails without the fix. The focused recheck by the same reviewer found it fixed.
 - [x] 5.7 Run `scripts/check.py` for 3.21. It passed.
-- [ ] 5.8 Try the two sentences about the inbox in `docs/assistant-sentences.md` with the service.
-- [ ] 5.9 Independent review of 3.22 by a non-builder from a different model family, and the full checks after it.
+- [x] 5.8 Try the two sentences about the inbox in `docs/assistant-sentences.md` with the service.
+  - Tried without a window: the real instructions, calls and list with the service, on an invented workspace whose panes only a script moved. Seven cases, five times each: what is in the inbox, in German and English, the next one and the one after it, in both languages, an empty inbox, a focused entry, and an agent that finished again. All 35 came out as expected.
+- [x] 5.9 Independent review of 3.22 by a non-builder from a different model family.
+  - The builder is a Claude model. A GPT model reviewed the uncommitted change on `54cc450c` and probed it with a view test: let an answer fade to its end, and let the next one come 16 ms later. Expected: the first one stays gone. Found: it was back at 89 % while its row closed.
+  - Lead decisions: all three findings were confirmed and fixed. Besides that one: the links of a row on its way out still took clicks, and each time the pointer left a problem one more timer was started. `an_answer_that_has_faded_does_not_flash` covers the first and fails without its fix.
+  - The focused recheck of all three by the same model found them fixed and no new defect.
+- [x] 5.10 Run `scripts/check.py` for 3.22. It passed.
+- [ ] 5.11 Independent review of 3.23 by a non-builder from a different model family, and the full checks after it.
 - [x] 5.2 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.
   - The last run passed. In the one before, `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` in `splitty-remote` failed, which this change does not touch. It fails now and then.
