@@ -66,7 +66,7 @@ A file that was only taken out of the index looks like a new one, and the fork h
 
 ### In the window
 
-- The review's header names the branch and what the comparison begins with. That name opens a menu: *Whole Branch*, the further main branches, *Since the Last Commit*, and *Other Branch or Worktree…*. The last one opens the panel of the command palette with both, where a name is found by typing. A menu would have to wait for the service, and a repository can have hundreds of branches.
+- The review's header names the branch and what the comparison begins with. That name opens a menu: *Whole Branch*, the further main branches, *Since the Last Commit*, and *Other Branch or Worktree…*. The last one opens the panel of the command palette with both, where a name is found by typing. A branch stands right above the worktree that has it: who types `main` mostly means the branch, and the changes in the main checkout are something else. A menu would have to wait for the service, and a repository can have hundreds of branches.
 - The entries of that panel belong to the connection that was asked. After the host was away its branches and folders can be others, so a choice then does nothing but say so.
 - A file that has become one of another kind, such as a link, comes from Git in two parts, as deleted and as new. In the window it is one file, as in Git's own count.
 - Above the files stand their number, the lines, the commits of the branch, how far the other one has gone on, and what is missing. All of it comes from the patch in view, never from the record, which may already name the next comparison.

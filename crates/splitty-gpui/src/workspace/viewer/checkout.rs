@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::palette::{PaletteCommand, PaletteEntry, PaletteList};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use splitty_client_core::document::changes::Fork;
-use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
+use splitty_client_core::native_workspace::{CheckoutQuestion, Choices, Worktree};
 use splitty_client_core::workspace::diff::{Heading, Standing, LAST_COMMIT};
 
 /// What the user has a pane compare with.
@@ -52,12 +52,21 @@ impl Starts {
         }
     }
 
+    /// The branches, each with the worktree that has it right below: that shows
+    /// something else under the same name. Worktrees without one of these
+    /// branches come last.
     pub(in crate::workspace) fn entries(&self) -> Vec<PaletteEntry> {
         let Some(Ok(found)) = &self.found else {
             return Vec::new();
         };
         let start = |start| PaletteCommand::Start(self.asked.clone(), start);
-        let worktrees = found.worktrees.iter().map(|worktree| PaletteEntry {
+        let branch = |name: &String| PaletteEntry {
+            label: name.clone(),
+            detail: None,
+            shortcut: None,
+            command: start(Start::Branch(Some(name.clone()))),
+        };
+        let worktree = |worktree: &Worktree| PaletteEntry {
             label: worktree
                 .branch
                 .clone()
@@ -65,16 +74,19 @@ impl Starts {
             detail: Some(super::super::hosts::display(&worktree.path)),
             shortcut: Some("Worktree".into()),
             command: start(Start::Worktree(worktree.path.clone())),
-        });
-        let others = found.branches.iter();
-        let others = others.filter(|name| self.branch.as_ref() != Some(name));
-        let branches = others.map(|name| PaletteEntry {
-            label: name.clone(),
-            detail: None,
-            shortcut: None,
-            command: start(Start::Branch(Some(name.clone()))),
-        });
-        worktrees.chain(branches).collect()
+        };
+        let mut entries = Vec::new();
+        for name in &found.branches {
+            entries.extend((self.branch.as_ref() != Some(name)).then(|| branch(name)));
+            let its = found.worktrees.iter();
+            let its = its.filter(|worktree| worktree.branch.as_ref() == Some(name));
+            entries.extend(its.map(worktree));
+        }
+        let is_listed = |name: &String| found.branches.contains(name);
+        let others = found.worktrees.iter();
+        let others = others.filter(|worktree| !worktree.branch.as_ref().is_some_and(is_listed));
+        entries.extend(others.map(worktree));
+        entries
     }
 }
 

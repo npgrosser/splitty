@@ -97,10 +97,12 @@ fn open_list(v: &mut Viewer<'_>) {
         branches: ["fix/#1", "develop", "origin/develop"]
             .map(Into::into)
             .into(),
-        worktrees: vec![Worktree {
-            path: "/w/next".into(),
-            branch: Some("feat/next".into()),
-        }],
+        worktrees: [("/w/next", "feat/next"), ("/w/app", "develop")]
+            .map(|(path, branch)| Worktree {
+                path: path.into(),
+                branch: Some(branch.into()),
+            })
+            .into(),
     };
     reply.try_send(Ok(found)).unwrap();
     v.draw();
@@ -146,6 +148,7 @@ fn a_comparison_of_a_branch_can_begin_elsewhere() {
             assert_eq!(started(v).as_deref(), base);
         }
 
+        // A branch comes before the worktree that has it.
         open_list(v);
         take(v, "develop");
         assert_eq!(started(v).as_deref(), Some("develop"));
