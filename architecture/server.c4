@@ -205,6 +205,7 @@ model {
     host -> splitty.transport.peer 'Bounded full-duplex relay with independent hop credits'
     host -> splitty.transport.queue 'Per-connection budget and cancellation context'
     host -> splitty.transport.wire 'Native request, reply, cancel and session kinds'
+    host -> hub 'Fixture ports in the tests of the relay'
     host -> splitty.core.daemon 'read_info, is_running'
     host -> splitty.core.protocol 'PROTOCOL_VERSION'
     host -> splitty.remote.handshake 'Handshake and its parts'

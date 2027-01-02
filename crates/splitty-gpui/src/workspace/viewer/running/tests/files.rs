@@ -491,9 +491,9 @@ fn dropped_files_go_into_the_folder_under_the_pointer() {
     let root = tempfile::tempdir().unwrap();
     let docs = local(root.path());
     with_explorer(&ALL, |v| {
-        holds_files(v, &[docs.clone()], "folder-row-src");
+        holds_files(v, std::slice::from_ref(&docs), "folder-row-src");
         assert!(v.is_shown("folder-drop-hint"));
-        drops_files(v, &[docs.clone()], "folder-row-src");
+        drops_files(v, std::slice::from_ref(&docs), "folder-row-src");
         let request = asked(v).expect("a look at what is there");
         assert!(matches!(&request.ask, FolderAsk::Tree(path) if path == "/srv/src/docs"));
         does(v, &request, Err("not_found"));
@@ -516,7 +516,7 @@ fn dropped_files_go_into_the_folder_under_the_pointer() {
         while v.sent.try_recv().is_ok() {}
         v.click("folder-refresh");
         let read = folder_read(v);
-        let position = holds_files(v, &[docs.clone()], "folder-row-src");
+        let position = holds_files(v, std::slice::from_ref(&docs), "folder-row-src");
         listed(v, read, &["a.md"]);
         assert!(!v.is_shown("folder-row-src") && v.is_shown("folder-drop-hint"));
         v.window.simulate_event(FileDropEvent::Submit { position });
@@ -675,7 +675,7 @@ fn a_drop_over_files_asks_once_and_keeps_to_the_answer() {
         ("folder-transfer-cancel", vec![], ""),
     ] {
         with_explorer(&ALL, |v| {
-            drops_files(v, &[docs.clone()], "folder-list");
+            drops_files(v, std::slice::from_ref(&docs), "folder-list");
             let request = asked(v).expect("a look at what is there");
             does(v, &request, there());
             assert!(asked(v).is_none(), "{answer} comes first");
