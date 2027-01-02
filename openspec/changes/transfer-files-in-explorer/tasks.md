@@ -16,7 +16,7 @@
 - [x] 3.2 Upload by a drop, the clipboard and a dialog, with the question about files that are there, the progress and *Cancel*. View tests cover the folder under the pointer, every answer, a lost connection and an older service.
 - [x] 3.3 Drag entries out of the window. Unit tests cover what a promise keeps and a copy that the user gives up. `tests/drag_out.rs` drags files out of a real window into Explorer and into a program that reads them within its drop, on a desktop that nobody sees, in place of an in-process test because the other side is another process.
 - [ ] 3.4 Try it on Windows with a folder in WSL and on a host, and the drag out on macOS. With a mouse in the hand: out of the window, back into it, Escape, and how the pointer looks.
-  - So far, on Windows: the build, `drag_out` with a folder in WSL among its cases, `web_view`, the unit tests of the app, and a folder with `build/` and `BUILD` from a stand-in for a host, which showed that Windows denies a file the name of a folder. On Linux, in the app: a folder down and up, and every answer to the question. Open: a mouse in the hand, a real host and macOS.
+  - So far, on Windows, last with `main` of that moment merged: the build, `drag_out` with a folder in WSL among its cases, `web_view`, the unit tests of the app, and a folder with `build/` and `BUILD` from a stand-in for a host, which showed that Windows denies a file the name of a folder. On Linux, in the app: a folder down and up, and every answer to the question. Open: a mouse in the hand, a real host and macOS.
 
 ## 4. Documents
 
