@@ -21,6 +21,9 @@ const MAX_ABOUT: usize = 300;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scene {
     pub screens: Vec<Screen>,
+    /// The inbox of the Agents menu in its order: the pane of each agent, and
+    /// why it is there.
+    pub inbox: Vec<(PaneKey, String)>,
     pub hosts: Vec<Host>,
     /// The library of layouts.
     pub templates: Vec<Template>,
@@ -195,6 +198,16 @@ impl Scene {
                 add(format!("p{number}"), Some(&id), text);
             }
         }
+        let inbox = self.inbox.iter();
+        let inbox = inbox.filter(|(key, _)| self.pane(key).is_some());
+        let inbox = inbox.map(|(key, why)| format!("p{} ({why})", number(&mut ids.panes, key)));
+        let inbox = inbox.collect::<Vec<_>>().join(", ");
+        // Left out, it would look as if nothing had changed.
+        let inbox = match inbox.is_empty() {
+            true => "empty",
+            false => &inbox,
+        };
+        add("inbox".into(), None, format!("inbox of agents: {inbox}"));
         for host in &self.hosts {
             let closed = host.closed.iter();
             let closed = closed.map(|(key, name)| (Listed::Here(key.clone()), name));

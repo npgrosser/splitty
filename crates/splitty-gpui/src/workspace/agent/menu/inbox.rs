@@ -258,8 +258,14 @@ mod tests {
                     w.answered(cx);
                 });
             };
-            let count =
-                |window: &mut VisualTestContext| update(window, &view, |w, _, _| w.agent_numbers());
+            let count = |window: &mut VisualTestContext| {
+                update(window, &view, |w, _, cx| {
+                    let numbers = w.agent_numbers();
+                    // The assistant knows as many as the menu counts.
+                    assert_eq!(w.agent_inbox(cx).len(), numbers.1);
+                    numbers
+                })
+            };
             update(window, &view, |w, _, cx| {
                 w.fixture_running(&["p0", "p1"], false, cx);
                 w.fixture_conversation("work", cx);

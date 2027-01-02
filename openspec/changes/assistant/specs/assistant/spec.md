@@ -302,6 +302,17 @@ The user SHALL be able to write down for the assistant how their own tools are u
 - **WHEN** the assistant is about to copy a folder into the skills with a command
 - **THEN** that command waits for the user
 
+### Requirement: The Inbox Of Agents
+The assistant SHALL know which agents are in the inbox of the window, in its order and with the reason of each, by the decision that the Agents menu uses (see `agent-session-view`, Agent inbox in each window). It SHALL be able to bring the next one into view. Knowing of an entry SHALL NOT acknowledge it.
+
+#### Scenario: A result that nobody has seen
+- **WHEN** an agent has finished out of sight, another one is ready and was seen, and the user asks for the next open agent
+- **THEN** the pane of the first one comes into view and nothing is sent to it
+
+#### Scenario: Nothing is open
+- **WHEN** the inbox is empty and the user asks for the next open agent
+- **THEN** the assistant says so and nothing else comes into view
+
 ### Requirement: Hosts That Are Not Connected
 The assistant SHALL know the hosts of the user, whether they are connected, and the screens that run there or ran there at the last connection. A new screen on a host and a screen that ran there SHALL first connect the host, with the questions of SSH before the user. If the host cannot be reached, the screen SHALL NOT be made anywhere else, and the assistant and the user SHALL learn of it.
 

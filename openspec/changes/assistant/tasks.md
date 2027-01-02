@@ -30,6 +30,7 @@
 - [x] 3.17 Let the pill stay where it is and open only what was said or is asked beside it, the field and the controls only for who writes. Let answers and problems go by themselves, and smoothly. View tests cover an answer without controls, a pill that does not move, a click after everything was read, a problem, an answer with a question mark, a question that was put away, and what is half gone.
 - [x] 3.18 List beside the pill what it works on, and let the user turn that off. A view test covers the list, its end, typing on, putting it away, the next goal and the setting.
 - [x] 3.20 Let a click on the microphone in the pill and a tap of the key pause only the listening. View tests cover the pill at both edges, work that goes on, the key tapped and held during a pause, a dictation meanwhile, the setting, and those who only type.
+- [x] 3.21 Tell it the inbox of agents from the same list as the Agents menu, and let it go to the next one. A unit test covers the line of the list and its order; view tests cover that it agrees with the count of the menu, and one agent that finished out of sight beside one that was seen.
 - [x] 3.19 Let the user choose between fast and standard. A unit test covers the tier of tasks and checks, a view test the setting. Measure both with the service.
 - [x] 3.13 Let the user choose how much it asks. Unit tests cover each form in which an agent is told something; view tests cover a message that waits beside a command that does not, a change in the same breath, and a model that wants to ask less.
 - [x] 3.14 Let it look something up on the web. Unit tests cover the request, the answer without the marks of the service, more searches than there is room for, the setting and the gate; a view test covers another goal meanwhile, a step that was wanted too early, and a link below the answer. Try it with the service.
@@ -59,5 +60,10 @@
   - Lead decisions: all seven findings were confirmed and fixed. Besides that one: the key opened the microphone for those who only type after ten minutes of silence, a tap opened what the model had closed while the key was down, the ways beside the pill hid text that a yes to a key counts for, the field stayed beside a question, the assistant left during a pause of those who only type, and a key took the ways away below the pointer. View tests cover them.
   - The focused recheck of all seven by the same reviewer found them fixed and no new blocker.
 - [x] 5.5 Run `scripts/check.py` for 3.20. It passed.
+- [x] 5.6 Independent review of 3.21 by a non-builder from a different model family.
+  - The builder is a Claude model. A GPT model reviewed the uncommitted change on `54cc450c`. Its probe: a hidden agent finishes twice between two turns. Expected: the line of the inbox goes out again. Observed: it did not, since an answer about agents alone told the model nothing.
+  - Lead decision: confirmed and fixed, each such answer is noticed now. The view test covers it and fails without the fix. The focused recheck by the same reviewer found it fixed.
+- [x] 5.7 Run `scripts/check.py` for 3.21. It passed.
+- [ ] 5.8 Try the two sentences about the inbox in `docs/assistant-sentences.md` with the service.
 - [x] 5.2 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.
   - The last run passed. In the one before, `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` in `splitty-remote` failed, which this change does not touch. It fails now and then.

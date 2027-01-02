@@ -28,6 +28,7 @@ impl Jump {
 }
 
 struct Item<'a> {
+    pane: PaneKey,
     source: SourceToken,
     row: &'a Row,
     screen: String,
@@ -142,6 +143,7 @@ impl Workspace {
                 let report = origin.session_program_status(view.route.session_id());
                 let activity = self.agent_activity(view, known);
                 Some(Item {
+                    pane: view.route.pane_key(),
                     source,
                     row,
                     screen,
@@ -160,6 +162,18 @@ impl Workspace {
                 .then_with(|| a.row.tab.route.cmp(&b.row.tab.route))
         });
         items
+    }
+
+    /// The agents in the inbox, in its order, each with the reason that it shows.
+    pub(in crate::workspace) fn agent_inbox(&self, cx: &App) -> Vec<(PaneKey, String)> {
+        let items = self.overview_items(cx).into_iter();
+        items
+            .filter(|item| item.activity.in_inbox())
+            .map(|item| {
+                let (_, _, reason) = item.appearance(cx);
+                (item.pane, reason.to_lowercase())
+            })
+            .collect()
     }
 
     /// Keep a deliberate selection tied to its agent through live reordering.

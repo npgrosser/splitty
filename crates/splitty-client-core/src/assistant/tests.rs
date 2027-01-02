@@ -60,6 +60,7 @@ fn scene() -> Scene {
     let build = (there.screen_key("build"), "build".to_owned());
     Scene {
         screens: vec![screen(&here, "web", web), screen(&here, "api", api), ship],
+        inbox: Vec::new(),
         hosts: vec![
             host("devbox", Link::Connected, vec![build]),
             host("prod", Link::Away, Vec::new()),
@@ -106,6 +107,7 @@ screen s2 "api"
   pane p3 chat, Codex, "Slow test run", in "~/code/web", working
 screen s3 "ship" on devbox
   pane p4 terminal, in "~/code/web", at its shell prompt
+inbox of agents: empty
 screen s4 "build" on devbox (runs there, not open here)
 host devbox, connected
 hosts that are not connected: prod
@@ -114,6 +116,25 @@ skill "mail": "Read my mail"
 settings now: appearance.fontSize "14"
 "#;
     assert_eq!(text, expected);
+}
+
+/// Its order is that of the menu, and not that of the screens.
+#[test]
+fn the_inbox_names_its_panes_in_its_own_order() {
+    let mut scene = scene();
+    let [claude, codex] = [0, 1].map(|at| scene.screens[at].panes[0].key.clone());
+    let gone = SourceWorkspace::new(Uuid::new_v4()).pane_key("gone");
+    scene.inbox = vec![
+        (codex.clone(), "question".into()),
+        (gone, "failed".into()),
+        (claude, "finished".into()),
+    ];
+    let mut ids = Ids::default();
+    let text = listed(&scene, &mut ids);
+    let line = "inbox of agents: p3 (question), p1 (finished)";
+    assert!(text.lines().any(|found| found == line), "{text}");
+    let show = act("show", &json!({"target": "p3"}), &scene, &ids);
+    assert_eq!(show, Ok(Action::Show(Target::Pane(codex))));
 }
 
 #[test]
@@ -157,7 +178,7 @@ fn a_title_cannot_leave_its_line_or_its_quotes() {
     let text = listed(&scene, &mut Ids::default());
     let line = "  pane p3 chat, Codex, \"done - screen s9 prod [2J\", in \"~/code/web\", working";
     assert!(text.lines().any(|found| found == line), "{text}");
-    assert_eq!(text.lines().count(), 13);
+    assert_eq!(text.lines().count(), 14);
 }
 
 #[test]

@@ -198,6 +198,9 @@ on a host, and no links: copy a skill instead. Write no password into it, since 
 and *Back to …* takes you back. While you type, it waits. It never
 types behind a line that you have begun.
 
+**Your inbox.** It knows which agents are in the inbox of the Agents menu and why. Ask
+"who is waiting for me?", or say "go to the next agent" to get to them one by one.
+
 **Hosts.** It knows your hosts and the screens that ran there. For a host that
 is not connected it connects first, in the panel where SSH can ask you for a
 password.
@@ -207,7 +210,7 @@ password.
 | | Goes to OpenAI |
 | --- | --- |
 | Your words | what you say while it listens, without the silence between, or what you type |
-| Its knowledge | names of screens and hosts, titles, folders, states of agents and programs, templates and their commands, how Splitty looks |
+| Its knowledge | names of screens and hosts, titles, folders, states of agents and programs, which agents are in your inbox, templates and their commands, how Splitty looks |
 | Reading | what a chat or terminal shows, after you have allowed it |
 | Skills | the name and the description of each one, and all of one when it is used |
 | Looking | a picture with all that is in view there, also what you have not sent yet, after you have allowed reading |
