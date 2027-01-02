@@ -28,4 +28,5 @@
   - The same review as in `manage-files-in-explorer`, at `edf55475`.
   - Its own probes. A tab above the chosen one closes while the list is open. Expected: the choice stays. Observed: Enter led to a tab of another Screen. Ctrl+E in the open list of tabs. Expected: the files. Observed: nothing.
   - Lead decisions. Fixed alongside: both, each with a test. No blocker.
-- [ ] 3.4 `scripts/check.py` before the merge, with the UI tests of the desktop app.
+- [x] 3.4 `scripts/check.py` before the merge, with the UI tests of the desktop app.
+  - The same run as in `manage-files-in-explorer`.

@@ -30,4 +30,5 @@
   - Its own probes for this change. A refresh takes the folder under the pointer out of the list during a drag, and the button is let go without another movement. Expected: nothing, or the folder that the hint names. Observed: the folder around it. A refresh takes away the folder whose menu is open. Expected: nothing. Observed: *Upload Files…* went into the folder around it. A move back on a host ends after the host has gone. Expected: the recent files of this computer stay. Observed: one of them had the new path.
   - Lead decisions. Fixed now: all three, each with a test. Alongside: of `abc` and `ABC`, two links to one file, neither takes the name of the other.
   - The recheck at `7d5ad0d5` closed them. A try in the app then showed a tooltip over the first line of the menu, which has a test now.
-- [ ] 5.2 `scripts/check.py`.
+- [x] 5.2 `scripts/check.py`.
+  - On Linux, with `main` of that moment merged: format, specs, the architecture check, Clippy for the workspace and all 3670 tests of the workspace, with the view tests and the smoke tests over real SSH. An earlier run under `umask 002` failed in 16 tests of forwarding records and daemon discovery, which refuse folders that a group may write; that is in the backlog and has no part in this change.
