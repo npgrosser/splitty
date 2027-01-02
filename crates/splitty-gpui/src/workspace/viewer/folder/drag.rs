@@ -253,7 +253,7 @@ impl Workspace {
                 this.drag_over_folder(&pane, &folder, target, at, over, cx);
             })
         };
-        let (drop_pane, drop_folder) = (pane.clone(), folder.clone());
+        let drop_pane = pane.clone();
         element
             .can_drop(move |drag, _, _| match drag.downcast_ref::<EntryDrag>() {
                 // What a folder does not take is not for the explorer either.
@@ -269,22 +269,27 @@ impl Workspace {
             .on_drag_move(of_entries)
             .on_drag_move(of_files)
             .on_drop(cx.listener(move |this, drag: &EntryDrag, _, cx| {
-                this.end_hover(&drop_pane);
-                let moving = drag.moving(&drop_folder);
+                let Some(into) = this.dropped_into(&drop_pane) else {
+                    return;
+                };
+                let moving = drag.moving(&into);
                 if !moving.is_empty() {
-                    this.move_entries(&drop_pane, moving, drop_folder.clone(), cx);
+                    this.move_entries(&drop_pane, moving, into, cx);
                 }
             }))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
-                this.end_hover(&pane);
-                this.upload_files(&pane, folder.clone(), files.paths().to_vec(), cx);
+                if let Some(into) = this.dropped_into(&pane) {
+                    this.upload_files(&pane, into, files.paths().to_vec(), cx);
+                }
             }))
     }
 
-    fn end_hover(&mut self, key: &PaneKey) {
-        if let Some(folder) = self.viewers.get_mut(key).and_then(|it| it.folder.as_mut()) {
-            folder.hover = Default::default();
-        }
+    /// The end of a drag. It goes into the folder that the hint has named: a
+    /// list that has changed since can have another one under the pointer.
+    fn dropped_into(&mut self, key: &PaneKey) -> Option<String> {
+        let folder = self.viewers.get_mut(key)?.folder.as_mut()?;
+        let over = std::mem::take(&mut folder.hover).now?;
+        over.says.map(|_| over.directory)
     }
 
     /// The pointer moves during a drag. `over` says what a drop does if it is
@@ -403,7 +408,8 @@ fn open_after_rest(key: &PaneKey, directory: &str, cx: &mut Context<Workspace>) 
                     over.is_some_and(|over| over.directory == directory)
                 });
             if let Some(folder) = folder.filter(|_| cx.has_active_drag()) {
-                folder.hover = Default::default();
+                // A drop still goes into this one until the pointer moves.
+                folder.hover.last = None;
                 folder.navigate(directory);
                 this.sync_viewers(cx);
                 cx.notify();

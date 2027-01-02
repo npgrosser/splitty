@@ -4,7 +4,7 @@ use super::link::inspect;
 use super::{each, local, Chosen, Item, Link, Report, PART_BYTES};
 use crate::document::{Browse, FolderAnswer, FolderAsk, UploadHead, UploadPart, DOWNLOAD_BYTES};
 use splitty_core::protocol::entries::{split, Action};
-use splitty_core::protocol::folders::{child, Kind};
+use splitty_core::protocol::folders::{child, file_version, Kind};
 use splitty_core::protocol::rename::numbered;
 use splitty_core::protocol::upload::Exact;
 use std::collections::{HashMap, HashSet};
@@ -165,7 +165,10 @@ pub async fn upload(
     let made = Mutex::new(HashMap::<String, String>::new());
     let mut folders: Vec<_> = chosen.items.iter().filter(|item| item.is_folder).collect();
     let depth = |item: &&Item| item.path().split('/').count();
-    folders.sort_by_key(depth);
+    folders.sort_by_cached_key(|item| (depth(item), item.path()));
+    // Two that were chosen in different places can have one name, and are one
+    // folder there.
+    folders.dedup_by_key(|item| item.path());
     for level in folders.chunk_by(|one, other| depth(one) == depth(other)) {
         each(level, |item| {
             let (made, fail, arrived) = (&made, &fail, &arrived);
@@ -307,7 +310,8 @@ async fn send(
         return Err("not_a_file".into());
     }
     let mut file = File::open(&item.from).map_err(|error| local::code(&error))?;
-    let size = file.metadata().map_err(|error| local::code(&error))?.len();
+    let first = file.metadata().map_err(|error| local::code(&error))?;
+    let size = first.len();
     if size > DOWNLOAD_BYTES {
         return Err("too_large".into());
     }
@@ -327,6 +331,13 @@ async fn send(
         let length = (size - offset).min(PART_BYTES as u64);
         let mut bytes = vec![0; usize::try_from(length).unwrap_or(PART_BYTES)];
         file.read_exact(&mut bytes).map_err(|_| "changed")?;
+        if offset + length == size {
+            // The parts of two versions would be a file that there never was.
+            let now = file.metadata().map_err(|error| local::code(&error))?;
+            if file_version(&now) != file_version(&first) {
+                return Err("changed".into());
+            }
+        }
         let part = UploadPart {
             id: upload.id,
             offset,

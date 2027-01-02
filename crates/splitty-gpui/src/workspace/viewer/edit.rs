@@ -236,14 +236,18 @@ impl Workspace {
             .is_some_and(|edit| edit.is_changed)
     }
 
+    pub(super) fn saves_files(&self, key: &PaneKey) -> bool {
+        let model = self.model.as_ref();
+        model.is_some_and(|model| model.saves_files(key.source_id()))
+    }
+
     /// The document in this pane, or the one that it previews, can be edited.
     fn can_edit(&self, key: &PaneKey) -> bool {
-        let model = self.model_for_source(key.source_id());
         let Some(entry) = self.viewers.get(key) else {
             return false;
         };
         let bytes = entry.original.as_ref();
-        model.is_some_and(|model| model.writes_supported())
+        self.saves_files(key)
             && entry.failure.is_none()
             && entry.text.is_some()
             && entry.pictures.place().is_none()

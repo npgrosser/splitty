@@ -20,6 +20,9 @@ use tokio::sync::{watch, Mutex};
 /// What an upload takes without a question.
 const MANY_FILES: usize = 500;
 const MANY_BYTES: u64 = 500 * 1024 * 1024;
+/// The names below a question: the height of one, and how many are in view.
+const LISTED_ROW: f32 = 16.;
+const LISTED_ROWS: usize = 6;
 /// How often a running transfer is looked at.
 const LOOKS: Duration = Duration::from_millis(100);
 /// The user has given it up.
@@ -58,9 +61,56 @@ pub(super) enum Way {
 
 /// It waits for the user.
 struct Question {
-    says: String,
+    about: About,
     answers: &'static [(&'static str, Answer)],
     reply: oneshot::Sender<Answer>,
+}
+
+enum About {
+    /// So much is to be uploaded.
+    Much { files: usize, bytes: u64 },
+    /// These of `all` files are there already.
+    Taken { paths: Arc<[String]>, all: usize },
+}
+
+/// So many names are in the question itself. More are listed below it.
+const NAMED: usize = 3;
+
+impl About {
+    /// `folder` is where they go, or none for the folder in view.
+    fn says(&self, folder: Option<&str>) -> String {
+        match self {
+            Self::Much {
+                files: count,
+                bytes,
+            } => {
+                let (count, size) = (files(*count), format_bytes(*bytes));
+                match folder {
+                    Some(folder) => format!("Upload {count} ({size}) to {folder}?"),
+                    None => format!("Upload {count} ({size}) here?"),
+                }
+            }
+            Self::Taken { paths, all } => says_taken(paths, *all, folder),
+        }
+    }
+
+    fn listed(&self) -> Option<Arc<[String]>> {
+        match self {
+            Self::Taken { paths, .. } if paths.len() > NAMED => Some(paths.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// `directory` as it is called in an explorer that shows `shown`; none for that
+/// folder itself.
+fn called(directory: &str, shown: &str) -> Option<String> {
+    if directory == shown {
+        return None;
+    }
+    let below = directory.strip_prefix(shown.trim_end_matches('/'));
+    let below = below.and_then(|rest| rest.strip_prefix('/'));
+    Some(hosts::display(below.unwrap_or(directory)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,19 +149,19 @@ pub(super) fn says_failure(what: &str, way: &Way) -> String {
     format!("{what} was not {way}")
 }
 
-/// Which of `all` files are there already.
-fn says_taken(taken: &[String], all: usize) -> String {
-    let named = taken.iter().take(3).map(|path| hosts::display(path));
-    let named: Vec<_> = named.collect();
-    let more = match taken.len() - named.len() {
-        0 => String::new(),
-        more => format!(" and {more} more"),
+/// Which of `all` files are in the folder already.
+fn says_taken(taken: &[String], all: usize, folder: Option<&str>) -> String {
+    let place = folder.map_or_else(|| "here".into(), |folder| format!("in {folder}"));
+    let named = taken.iter().map(|path| hosts::display(path));
+    let named = named.take(NAMED).collect::<Vec<_>>().join(", ");
+    let says = match taken.len() {
+        1 => return format!("{named} is already {place}"),
+        taken if taken == all => format!("All {all} files are already {place}"),
+        taken => format!("{taken} of {all} files are already {place}"),
     };
-    let named = named.join(", ");
-    match taken.len() {
-        1 => format!("{named} is there already"),
-        taken if taken == all => format!("All {all} files are there already: {named}{more}"),
-        taken => format!("{taken} of {all} files are there already: {named}{more}"),
+    match taken.len() > NAMED {
+        true => says,
+        false => format!("{says}: {named}"),
     }
 }
 
@@ -246,7 +296,7 @@ impl Workspace {
             let (report, progress) = watch::channel(Progress::default());
             let job = cx.background_spawn(async move {
                 let _turn = lane.lock().await;
-                let into = into.map_err(|_| "not_found".to_owned())?;
+                let into = into().map_err(|_| "not_found".to_owned())?;
                 download(&link, &wanted, &into, &report).await
             });
             let result = watched(&this, &pane, id, job, progress, cx).await;
@@ -353,7 +403,8 @@ impl Workspace {
         key: &PaneKey,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(directory) = self.folder_path(key).map(str::to_owned) else {
+        let directory = self.folder_path(key).map(str::to_owned);
+        let Some(directory) = directory.filter(|_| self.can_upload(key)) else {
             return false;
         };
         let item = cx.read_from_clipboard();
@@ -365,7 +416,7 @@ impl Workspace {
             })
             .flatten()
             .collect();
-        if paths.is_empty() || !self.can_upload(key) {
+        if paths.is_empty() {
             return false;
         }
         self.upload_files(key, directory, paths, cx);
@@ -479,9 +530,16 @@ impl Workspace {
                 }))
             };
             let (says, answers) = match &transfer.asks {
-                Some(question) => (question.says.clone(), question.answers),
+                Some(question) => {
+                    let into = match &transfer.way {
+                        Way::Up(into) => called(into, &folder.directory),
+                        _ => None,
+                    };
+                    (question.about.says(into.as_deref()), question.answers)
+                }
                 None => (transfer.says(), &[][..]),
             };
+            let listed = transfer.asks.as_ref().and_then(|it| it.about.listed());
             let answers = answers.iter().enumerate().map(|(index, (label, answer))| {
                 let (key, answer) = (key.clone(), *answer);
                 let name = label.to_lowercase().replace(' ', "-");
@@ -515,6 +573,24 @@ impl Workspace {
                         .child(cancel)
                         .children(answers),
                 )
+                .children(listed.map(|paths| {
+                    let rows = paths.len();
+                    let row = move |path: &String| {
+                        let name = div().truncate().child(hosts::display(path));
+                        div().h(chrome_rems(LISTED_ROW)).child(name)
+                    };
+                    let list = uniform_list(
+                        SharedString::from(format!("taken-{id}")),
+                        rows,
+                        move |range, _, _| paths[range].iter().map(row).collect(),
+                    );
+                    div()
+                        .debug_selector(|| "folder-transfer-taken".into())
+                        .w_full()
+                        .h(chrome_rems(LISTED_ROW * rows.min(LISTED_ROWS) as f32))
+                        .text_color(rgb(colors.secondary))
+                        .child(list.size_full())
+                }))
                 .when(transfer.asks.is_none(), |line| {
                     let bar = Bar::new(SharedString::from(format!("progress-{id}")));
                     line.child(bar.h(px(3.)).value(f32::from(transfer.progress.percent())))
@@ -547,9 +623,11 @@ async fn carry_out(
         return Err("incomplete".into());
     }
     if all.files() > MANY_FILES || all.size() > MANY_BYTES {
-        let (count, size) = (files(all.files()), format_bytes(all.size()));
-        let says = format!("Upload {count} ({size}) to {}?", name_of(directory));
-        line.ask(says, &[("Upload", Answer::Go)], cx).await?;
+        let about = About::Much {
+            files: all.files(),
+            bytes: all.size(),
+        };
+        line.ask(about, &[("Upload", Answer::Go)], cx).await?;
     }
     let (all, directory) = (Arc::new(all), Arc::<str>::from(directory));
     let taken = {
@@ -561,8 +639,11 @@ async fn carry_out(
     there.sort();
     let mut decision = Decision::Skip;
     if !there.is_empty() {
-        let says = says_taken(&there, all.files());
-        if let Answer::Files(answer) = line.ask(says, TAKEN, cx).await? {
+        let about = About::Taken {
+            paths: there.into(),
+            all: all.files(),
+        };
+        if let Answer::Files(answer) = line.ask(about, TAKEN, cx).await? {
             decision = answer;
         }
     }
@@ -580,7 +661,7 @@ impl Line {
     /// Put a question into the line, and wait for the answer.
     async fn ask(
         &self,
-        says: String,
+        about: About,
         answers: &'static [(&'static str, Answer)],
         cx: &mut AsyncApp,
     ) -> Result<Answer, String> {
@@ -588,7 +669,7 @@ impl Line {
         let _ = self.owner.update(cx, |this, cx| {
             if let Some(transfer) = this.transfer(&self.key, self.id) {
                 transfer.asks = Some(Question {
-                    says,
+                    about,
                     answers,
                     reply,
                 });
@@ -628,17 +709,37 @@ pub(super) async fn watched<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{says_progress, says_taken, says_uploaded, Progress, Uploaded};
+    use super::{called, says_progress, says_uploaded, About, Progress, Uploaded};
 
     #[test]
-    fn a_question_names_what_is_there_and_how_much() {
-        let names = |count: usize| (1..=count).map(|n| format!("{n}")).collect::<Vec<_>>();
-        for (taken, all, expected) in [
-            (1, 4, "1 is there already"),
-            (2, 2, "All 2 files are there already: 1, 2"),
-            (5, 9, "5 of 9 files are there already: 1, 2, 3 and 2 more"),
+    fn a_question_names_the_files_and_the_folder() {
+        for (taken, all, folder, expected) in [
+            (1, 4, None, "1 is already here"),
+            (2, 2, Some("docs"), "All 2 files are already in docs: 1, 2"),
+            (5, 9, Some("docs"), "5 of 9 files are already in docs"),
         ] {
-            assert_eq!(says_taken(&names(taken), all), expected);
+            let paths: Vec<_> = (1..=taken).map(|n| format!("{n}")).collect();
+            let about = About::Taken {
+                paths: paths.into(),
+                all,
+            };
+            assert_eq!(about.says(folder), expected);
+            // All of them are to be seen before one is replaced.
+            assert_eq!(about.listed().map_or(0, |it| it.len()) == taken, taken > 3);
+        }
+        let about = About::Much {
+            files: 700,
+            bytes: 2048,
+        };
+        assert_eq!(about.says(None), "Upload 700 files (2.0 KB) here?");
+        for (directory, shown, name) in [
+            ("/srv/app", "/srv/app", None),
+            ("/srv/app/docs", "/srv/app", Some("docs")),
+            ("/srv/app/docs", "/", Some("srv/app/docs")),
+            ("/srv/app/docs", "/srv/application", Some("/srv/app/docs")),
+            ("/srv", "/srv/app", Some("/srv")),
+        ] {
+            assert_eq!(called(directory, shown).as_deref(), name);
         }
     }
 

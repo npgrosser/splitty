@@ -5,6 +5,7 @@ use super::*;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::ClipboardItem;
 use splitty_client_core::capability;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -22,6 +23,9 @@ pub(super) enum Choice {
     UploadFolder,
     Refresh,
 }
+
+/// A folder, and the names of entries in it.
+type Subject = (String, Vec<String>);
 
 /// A line of a menu; none between two groups.
 type Line = Option<(Choice, String)>;
@@ -162,7 +166,7 @@ impl Workspace {
     pub(super) fn folder_offers(&self, key: &PaneKey) -> Offers {
         let model = self.model_for_source(key.source_id());
         Offers {
-            writes: model.is_some_and(SourceWorkspace::writes_supported),
+            writes: self.saves_files(key),
             arranges: self.can(key, capability::VIEWER_FILES),
             downloads: model.is_some_and(SourceWorkspace::ranges_supported),
             downloads_folders: self.can(key, capability::VIEWER_TREES),
@@ -184,6 +188,18 @@ impl Workspace {
         if !folder.marked().iter().any(|(_, entry)| entry.name == name) {
             folder.chosen.these(std::iter::once(name));
         }
+    }
+
+    /// What the open menu is about: entries that are chosen in a folder, or
+    /// without any the folder itself.
+    fn menu_subject(&self, key: &PaneKey) -> Option<Subject> {
+        let folder = self.viewers.get(key)?.folder.as_deref()?;
+        let marked = match folder.menu_on {
+            true => folder.marked(),
+            false => Vec::new(),
+        };
+        let names = marked.iter().map(|(_, entry)| entry.name.clone());
+        Some((folder.directory.clone(), names.collect()))
     }
 
     /// The lines of the menu as it opens now.
@@ -214,7 +230,7 @@ impl Workspace {
         cx: &mut App,
     ) -> PopupMenu {
         let lines = owner.read_with(cx, |this, _| this.folder_menu_lines(key));
-        menu_of(owner, key, menu, lines.unwrap_or_default())
+        menu_of(owner, key, menu, lines.unwrap_or_default(), cx)
     }
 
     /// What can be made in the folder, for the button above the list.
@@ -236,19 +252,25 @@ impl Workspace {
             while lines.pop_if(|line| line.is_none()).is_some() {}
             lines
         });
-        menu_of(owner, key, menu, lines.unwrap_or_default())
+        menu_of(owner, key, menu, lines.unwrap_or_default(), cx)
     }
 
     pub(super) fn choose_in_folder(
         &mut self,
         key: &PaneKey,
         choice: Choice,
+        about: &Subject,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((screen, source)) = self.folder_owner(key) else {
             return;
         };
+        // The list can have changed under the open menu.
+        if self.menu_subject(key).as_ref() != Some(about) {
+            self.status = "This is no longer in the folder".into();
+            return cx.notify();
+        }
         self.use_pane(key, window, cx);
         let Some(folder) = self.viewers.get(key).and_then(|it| it.folder.as_deref()) else {
             return;
@@ -335,12 +357,17 @@ fn menu_of(
     key: &PaneKey,
     menu: PopupMenu,
     lines: Vec<Line>,
+    cx: &App,
 ) -> PopupMenu {
+    let about = owner.read_with(cx, |this, _| this.menu_subject(key));
+    let Some(about) = about.ok().flatten().map(Rc::new) else {
+        return menu;
+    };
     lines.into_iter().fold(menu, |menu, line| {
         let Some((choice, label)) = line else {
             return menu.separator();
         };
-        let (owner, key) = (owner.clone(), key.clone());
+        let (owner, key, about) = (owner.clone(), key.clone(), about.clone());
         let shown = label.clone();
         let item = PopupMenuItem::element(move |_, cx| {
             let hint = shortcut(choice).map(|key| {
@@ -360,7 +387,7 @@ fn menu_of(
         .accessibility_label(label);
         menu.item(item.on_click(move |_, window, cx| {
             let _ = owner.update(cx, |this, cx| {
-                this.choose_in_folder(&key, choice, window, cx)
+                this.choose_in_folder(&key, choice, &about, window, cx)
             });
         }))
     })

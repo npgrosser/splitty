@@ -1,7 +1,7 @@
 //! Files and folders between this computer and the folder of a pane, through
 //! the real worker and the real service.
 use super::*;
-use crate::document::Browse;
+use crate::document::{Browse, FolderAsk, FolderRequest};
 use crate::transfers::{chosen, download, inspect, look, upload};
 use crate::transfers::{Decision, Link, Progress, Promise, Promised, Wanted};
 use splitty_core::protocol::entries::Action;
@@ -17,6 +17,8 @@ type Before = Box<dyn FnMut(&CommandKind) + Send>;
 /// A service whose pane shows the folder `there`, and a folder `here`.
 struct Bench {
     link: Link,
+    /// Sends a command to the worker.
+    send: Arc<dyn Fn(CommandKind) -> bool + Send + Sync>,
     before: Arc<Mutex<Before>>,
     here: tempfile::TempDir,
     there: tempfile::TempDir,
@@ -72,16 +74,15 @@ impl Bench {
         tokio::spawn(async move { while updates.recv().await.is_some() {} });
         let before: Arc<Mutex<Before>> = Arc::new(Mutex::new(Box::new(|_| ())));
         let hook = before.clone();
-        let link = Link::new(
-            &pane,
-            move |kind| {
-                hook.lock().unwrap()(&kind);
-                commands.try_send(Command::new(owner, kind)).is_ok()
-            },
-            tokio::time::sleep,
-        );
+        let send: Arc<dyn Fn(CommandKind) -> bool + Send + Sync> = Arc::new(move |kind| {
+            hook.lock().unwrap()(&kind);
+            commands.try_send(Command::new(owner, kind)).is_ok()
+        });
+        let sends = send.clone();
+        let link = Link::new(&pane, move |kind| sends(kind), tokio::time::sleep);
         Some(Self {
             link,
+            send,
             before,
             here: tempfile::tempdir().unwrap(),
             there,
@@ -408,6 +409,47 @@ async fn files_go_up_under_their_names_and_replace_only_what_the_user_has_seen()
         (done.files, text("site/a.txt").as_deref()),
         (3, Some("by an agent"))
     );
+
+    // Two folders of one name are one there, also with a name of its own.
+    for (name, text) in [("one/docs/a", "a"), ("two/docs/b", "b")] {
+        write(bench.here(name), text);
+    }
+    write(bench.there("docs/a"), "old");
+    let files = chosen(&["one/docs", "two/docs"].map(|name| bench.here(name)));
+    let taken = look(link, &folder, &files).await.unwrap();
+    let done = upload(link, &folder, &files, &taken, Decision::KeepBoth, &report)
+        .await
+        .unwrap();
+    assert_eq!((done.names, done.failed), (vec!["docs (2)".into()], vec![]));
+    for (name, expected) in [
+        ("docs (2)/a", Some("a")),
+        ("docs (2)/b", Some("b")),
+        ("docs/a", Some("old")),
+        ("docs/b", None),
+        ("docs (3)/b", None),
+    ] {
+        assert_eq!(text(name).as_deref(), expected, "{name}");
+    }
+
+    // The parts of two versions are no file, and what is there stays.
+    let file = bench.here("log");
+    let of = |digit: u8| vec![digit; 1024 * 1024 + 1];
+    fs::write(&file, of(b'1')).unwrap();
+    write(bench.there("log"), "old");
+    let files = chosen(std::slice::from_ref(&file));
+    let taken = look(link, &folder, &files).await.unwrap();
+    *bench.before.lock().unwrap() = Box::new(move |kind| {
+        if let CommandKind::AskFolder(request) = kind {
+            if matches!(&request.ask, FolderAsk::Upload(part) if part.offset == 0) {
+                fs::write(&file, of(b'2')).unwrap();
+            }
+        }
+    });
+    let done = upload(link, &folder, &files, &taken, Decision::Replace, &report)
+        .await
+        .unwrap();
+    assert_eq!(done.failed, [("log".to_owned(), "changed".to_owned())]);
+    assert_eq!(text("log").as_deref(), Some("old"));
     bench.end().await;
 }
 
@@ -463,6 +505,51 @@ async fn a_transfer_that_is_cancelled_leaves_nothing_on_either_side() {
         let gone = tokio::time::timeout(Duration::from_secs(10), gone).await;
         gone.expect("the service forgets the upload");
     }
+    bench.end().await;
+}
+
+/// Its explorer has closed, and the service forgets the upload all the same.
+#[tokio::test]
+async fn an_upload_ends_after_its_pane() {
+    let Some(bench) = Bench::start().await else {
+        return;
+    };
+    let big = fs::File::create(bench.here("big")).unwrap();
+    big.set_len(200 * 1024 * 1024).unwrap();
+    let id = Arc::new(Mutex::new(None));
+    let seen = id.clone();
+    *bench.before.lock().unwrap() = Box::new(move |kind| {
+        if let CommandKind::AskFolder(request) = kind {
+            if let FolderAsk::Upload(part) = &request.ask {
+                *seen.lock().unwrap() = Some(part.id);
+            }
+        }
+    });
+    let (report, mut progress) = watch::channel(Progress::default());
+    let files = chosen(&[bench.here("big")]);
+    let (folder, taken) = (bench.folder(), Default::default());
+    let (link, skip) = (&bench.link, Decision::Skip);
+    let mut job = Box::pin(upload(link, &folder, &files, &taken, skip, &report));
+    tokio::select! {
+        ended = &mut job => panic!("{ended:?}"),
+        _ = progress.wait_for(|now| now.bytes_done > 0) => {}
+    }
+    let (reply, _) = mpsc::channel(1);
+    let id = id.lock().unwrap().expect("a part was sent");
+    let end = CommandKind::AskFolder(Box::new(FolderRequest {
+        pane: "closed".into(),
+        ask: FolderAsk::CancelUpload(id),
+        reply,
+    }));
+    assert!((bench.send)(end));
+    let gone = async {
+        while fs::read_dir(bench.there.path()).unwrap().count() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(10), gone).await;
+    gone.expect("the service forgets the upload");
+    drop(job);
     bench.end().await;
 }
 

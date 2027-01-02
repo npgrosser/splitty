@@ -91,7 +91,10 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
                 continue;
             }
             if is_folder {
-                let (inside, left_out) = list(&from, &below);
+                let Some((inside, left_out)) = list(&from, &below) else {
+                    all.incomplete = true;
+                    return all;
+                };
                 waiting.extend(inside);
                 all.left_out += left_out;
             }
@@ -110,14 +113,18 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
 
 type Found = (PathBuf, String, fs::Metadata);
 
-/// What a folder holds, last first, and how much of it is left out.
-fn list(folder: &Path, below: &str) -> (Vec<Found>, u64) {
+/// What a folder holds, last first, and how much of it is left out. None for
+/// more than one upload takes.
+fn list(folder: &Path, below: &str) -> Option<(Vec<Found>, u64)> {
     let Ok(entries) = fs::read_dir(folder) else {
-        return (Vec::new(), 1);
+        return Some((Vec::new(), 1));
     };
     let mut left_out = 0;
     let mut found = Vec::new();
-    for entry in entries {
+    for (index, entry) in entries.enumerate() {
+        if index == MAX_ITEMS {
+            return None;
+        }
         let named = entry.ok().and_then(|entry| {
             let name = entry.file_name().into_string().ok()?;
             child("/", &name)?;
@@ -136,7 +143,7 @@ fn list(folder: &Path, below: &str) -> (Vec<Found>, u64) {
         }
     }
     found.sort_by(|one, other| other.1.cmp(&one.1));
-    (found, left_out)
+    Some((found, left_out))
 }
 
 /// A name of a host for the file system of this computer. None for what would

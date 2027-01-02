@@ -538,7 +538,9 @@ impl SourceRuntime {
                 return Ok(out);
             }
             CommandKind::AskFolder(request) => {
-                if self.viewer_known(window, &request.pane) {
+                // What ends an upload goes out also when its explorer is closed.
+                let is_end = matches!(request.ask, crate::document::FolderAsk::CancelUpload(_));
+                if is_end || self.viewer_known(window, &request.pane) {
                     self.folder_requests.send(&self.client, request);
                 } else {
                     let _ = request.reply.try_send(Err("unknown_pane".into()));

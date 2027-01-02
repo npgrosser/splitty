@@ -2,7 +2,13 @@
 //! either, so a notice is enough where others would ask first.
 use super::*;
 use splitty_client_core::document::entries::{split, Action as Arrange, Outcome, Step, MAX_MOVED};
+use splitty_client_core::document::FolderAsk;
 use splitty_client_core::transfers::{reason, Link};
+
+fn ends_upload(command: &Command) -> bool {
+    matches!(command, Command::AskFolder(request)
+        if matches!(request.ask, FolderAsk::CancelUpload(_)))
+}
 
 /// The last part of a path, or the root.
 pub(super) fn name_of(path: &str) -> String {
@@ -99,10 +105,19 @@ impl Workspace {
             .filter(|source| *source == entry.source)?;
         let commands = self.commands.clone();
         let executor = cx.background_executor().clone();
+        let sender = executor.clone();
         Some(Link::new(
             key.pane_id(),
             move |command| {
+                let is_end = ends_upload(&command);
                 let command = WorkerCommand::new(source, command);
+                if is_end {
+                    // Nobody asks for it again.
+                    let commands = commands.clone();
+                    let sent = async move { commands.send(command).await };
+                    sender.spawn(sent).detach();
+                    return true;
+                }
                 commands.try_send(command).is_ok()
             },
             move |time| executor.timer(time),

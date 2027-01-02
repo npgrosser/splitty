@@ -1814,6 +1814,7 @@ async fn opened_folder(
 #[tokio::test]
 async fn a_file_saved_on_a_remote_screen_reaches_its_host() {
     use crate::document::{Browse, ViewerWrite, WritePlace};
+    use splitty_core::protocol::capability;
     if !splitty_core::pty::testing::pty_available() {
         return;
     }
@@ -1828,17 +1829,35 @@ async fn a_file_saved_on_a_remote_screen_reaches_its_host() {
         opened_host_screen(&service, &mut window, client, &ids.screen_id).await;
     let pane = opened_folder(&mut remotes, &mut window, token, &ids, folder.path()).await;
     let id = uuid::Uuid::new_v4();
-    let write = CommandKind::WriteViewer(ViewerWrite {
-        id,
-        pane,
-        text: "text".into(),
-        place: WritePlace::New(Browse {
-            directory: folder.path().to_str().unwrap().into(),
-            name: Some("a.txt".into()),
-        }),
-    });
+    let write = || {
+        CommandKind::WriteViewer(ViewerWrite {
+            id,
+            pane: pane.clone(),
+            text: "text".into(),
+            place: WritePlace::New(Browse {
+                directory: folder.path().to_str().unwrap().into(),
+                name: Some("a.txt".into()),
+            }),
+        })
+    };
+    // The local service on the way has to know the operation as well.
+    let source = token.source_id();
+    let refused = remotes
+        .command(&mut window, Command::new(token, write()))
+        .unwrap();
+    assert!(matches!(
+        refused.updates.last(),
+        Some(Update::ServerOutdated(_))
+    ));
+    assert!(!window.saves_files(source));
+    let local_id = window.local_source().source_token().source_id();
+    window
+        .source_mut(local_id)
+        .unwrap()
+        .set_capabilities(vec![capability::VIEWER_WRITE.to_owned()]);
+    assert!(window.saves_files(source));
     let effects = remotes
-        .command(&mut window, Command::new(token, write))
+        .command(&mut window, Command::new(token, write()))
         .unwrap();
     assert!(effects.updates.is_empty(), "the save is not rejected");
     let file = folder.path().join("a.txt");

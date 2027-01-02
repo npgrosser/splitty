@@ -241,33 +241,37 @@ fn a_folder_takes_neither_itself_nor_what_is_in_it() {
 
 #[test]
 fn a_folder_opens_under_a_drag_that_rests_on_it() {
-    with_explorer(&ALL, |v| {
-        let at = drags(v, "folder-row-a.md", "folder-row-src");
-        v.window
-            .executor()
-            .advance_clock(Duration::from_millis(600));
-        v.draw();
-        assert!(v.is_shown("folder-row-a.md"), "not yet");
-        v.window
-            .executor()
-            .advance_clock(Duration::from_millis(200));
-        v.draw();
-        let read = folder_read(v);
-        assert_eq!(read.target.path().as_deref(), Some("/srv/src"));
-        listed(v, read, &["deep.rs"]);
-        let none = Modifiers::default();
-        let over = at + point(px(0.), px(1.));
-        v.window.simulate_mouse_move(over, MouseButton::Left, none);
-        v.draw();
-        assert!(v.is_shown("folder-drop-hint"));
-        drops(v, over);
-        let (action, _) = arranges(v);
-        let expected = Action::Move {
-            entries: vec!["/srv/a.md".into()],
-            directory: "/srv/src".into(),
-        };
-        assert_eq!(action, expected);
-    });
+    for moves_on in [true, false] {
+        with_explorer(&ALL, |v| {
+            let at = drags(v, "folder-row-a.md", "folder-row-src");
+            v.window
+                .executor()
+                .advance_clock(Duration::from_millis(600));
+            v.draw();
+            assert!(v.is_shown("folder-row-a.md"), "not yet");
+            v.window
+                .executor()
+                .advance_clock(Duration::from_millis(200));
+            v.draw();
+            let read = folder_read(v);
+            assert_eq!(read.target.path().as_deref(), Some("/srv/src"));
+            listed(v, read, &["deep.rs"]);
+            let over = at + point(px(0.), px(1.));
+            if moves_on {
+                let none = Modifiers::default();
+                v.window.simulate_mouse_move(over, MouseButton::Left, none);
+                v.draw();
+            }
+            assert!(v.is_shown("folder-drop-hint"));
+            drops(v, over);
+            let (action, _) = arranges(v);
+            let expected = Action::Move {
+                entries: vec!["/srv/a.md".into()],
+                directory: "/srv/src".into(),
+            };
+            assert_eq!(action, expected);
+        });
+    }
 }
 
 #[test]
@@ -372,6 +376,25 @@ fn a_menu_is_about_what_is_under_the_pointer() {
             existing: false,
         };
         assert_eq!(action, expected);
+    });
+}
+
+#[test]
+fn a_menu_does_nothing_once_its_entry_has_gone() {
+    with_explorer(&ALL, |v| {
+        for stays in [true, false] {
+            v.click("folder-refresh");
+            let read = folder_read(v);
+            opens_menu(v, "folder-row-src");
+            let names = ["a.md", "src"];
+            listed(v, read, &names[..1 + usize::from(stays)]);
+            v.click("folder-menu-Terminal");
+            let opened = answers(v, |command| match command {
+                Command::TabInFolder { directory, .. } => Some(directory.clone()),
+                _ => None,
+            });
+            assert_eq!(opened.as_deref(), stays.then_some("/srv/src"));
+        }
     });
 }
 
@@ -487,6 +510,47 @@ fn dropped_files_go_into_the_folder_under_the_pointer() {
         );
         assert_eq!(notices(v), ["Uploaded 2 files to src|"]);
         assert!(!v.is_shown("folder-transfer"));
+
+        // The list loses the folder while the files are held over it. They do
+        // not go into the one that is under the pointer then.
+        while v.sent.try_recv().is_ok() {}
+        v.click("folder-refresh");
+        let read = folder_read(v);
+        let position = holds_files(v, &[docs.clone()], "folder-row-src");
+        listed(v, read, &["a.md"]);
+        assert!(!v.is_shown("folder-row-src") && v.is_shown("folder-drop-hint"));
+        v.window.simulate_event(FileDropEvent::Submit { position });
+        let request = asked(v).expect("a look at what is there");
+        assert!(matches!(&request.ask, FolderAsk::Tree(path) if path == "/srv/src/docs"));
+    });
+}
+
+/// Where the worker has no room for another command just then.
+#[test]
+fn the_service_is_told_of_an_upload_that_is_cancelled() {
+    let root = tempfile::tempdir().unwrap();
+    let docs = local(root.path());
+    with_explorer(&ALL, |v| {
+        drops_files(v, &[docs.join("a.txt")], "folder-list");
+        let request = asked(v).expect("the file");
+        let FolderAsk::Upload(part) = &request.ask else {
+            panic!("{:?}", request.ask)
+        };
+        v.window.update(|_, cx| {
+            let view = v.view.read(cx);
+            let source = view.selected_model().unwrap().source_token();
+            let other = || Command::CancelFileStore {
+                request_id: uuid::Uuid::new_v4(),
+            };
+            while view
+                .commands
+                .try_send(WorkerCommand::new(source, other()))
+                .is_ok()
+            {}
+        });
+        v.click("folder-transfer-cancel");
+        let told = asked(v).expect("the end");
+        assert!(matches!(told.ask, FolderAsk::CancelUpload(id) if id == part.id));
     });
 }
 

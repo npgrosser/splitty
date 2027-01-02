@@ -750,6 +750,22 @@ Hardening candidates, not open holes.
   step to reach it. Next check: commit in a submodule, list the changed files of its parent and choose the row.
   The service could end such a path with a slash, as it does for an untracked repository.
 
+- **An upload that ends with the service leaves its unfinished file** (2027-01-02, `transfer-files-in-explorer`). Every
+  upload into a folder writes `.<16 digits>.splitty-upload` there first and removes it when it fails or is cancelled. A
+  service that is killed, or a machine that loses its power, cannot. The explorer hides such files, so only another
+  program shows them. Impact: space in a folder of the user. Possible fix: when an upload begins in a folder, remove
+  what has this name there, belongs to the user and has not been written for a day.
+
+- **In a folder with very many entries an upload does not ask about all files that are there** (2027-01-02,
+  `transfer-files-in-explorer`). The look before it reads at most 20,000 entries below a dropped folder that is there
+  already. A file beyond them is not part of the question. It is not replaced: it fails with "already there" and is
+  named at the end. Possible fix: ask for the versions of exactly the files that are to be sent.
+
+- **Files copied in a file manager cannot be pasted under X11** (2027-01-02, `transfer-files-in-explorer`). The
+  clipboard of `vendor/gpui_platform_linux` reads `text/uri-list` under Wayland only, so the explorer and a terminal
+  get the names as text. A drop and the dialog work. Possible fix: read the list in `x11/clipboard.rs` as well, with
+  the parser of `wayland/clipboard.rs`, then try it with a file manager.
+
 ## Stale documentation
 
 - **The acceptance scripts of the desktop app no longer find its control socket** (2027-01-01,

@@ -97,7 +97,7 @@ terminal for both.
   out.
 - Drop files or folders from your system onto the explorer to upload them into
   the folder under the pointer. The explorer names it before you let go. Ctrl+V
-  with copied files and **Upload Files…** do the same.
+  with copied files (not under X11 yet) and **Upload Files…** do the same.
 - Uploaded files keep their names and permissions. If some of them are there
   already, the explorer asks once: **Replace**, **Skip** or **Keep Both**. A file
   that changes after the question is not replaced. Above 500 files or 500 MiB it

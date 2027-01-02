@@ -18,13 +18,20 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// The longest name that file systems take, in bytes.
+const MAX_NAME: usize = 255;
+
 /// `name (2).txt` for `name.txt` and `name (2)` for a folder. The start of a
-/// hidden name is no ending.
+/// hidden name is no ending. A long name loses its end for the number.
 pub fn numbered(name: &str, number: u32, is_folder: bool) -> String {
-    match name.rfind('.').filter(|at| *at > 0 && !is_folder) {
-        Some(at) => format!("{} ({number}){}", &name[..at], &name[at..]),
-        None => format!("{name} ({number})"),
+    let ending = name.rfind('.').filter(|at| *at > 0 && !is_folder);
+    let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
+    let tail = format!(" ({number}){ending}");
+    let mut end = stem.len().min(MAX_NAME.saturating_sub(tail.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
     }
+    format!("{}{tail}", &stem[..end])
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -145,5 +152,9 @@ mod tests {
         ] {
             assert_eq!(numbered(name, 2, is_folder), second);
         }
+        let long = format!("{}.txt", "ä".repeat(125));
+        let second = numbered(&long, 2, false);
+        assert_eq!(second, format!("{} (2).txt", "ä".repeat(123)));
+        assert!(second.len() <= MAX_NAME);
     }
 }

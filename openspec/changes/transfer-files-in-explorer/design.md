@@ -53,6 +53,7 @@ What is dragged or chosen arrives complete or not at all, under its own name, an
 - A connection with a round trip of 50 ms moves about 60 small files per second. An archive made on the host would be faster, needs room there and nothing moves until it is packed.
 - A replaced file is gone. The question names it, and a version that is newer than the question is not replaced.
 - Between the look at the version and the rename another program can write the file once more, as with a save in the explorer.
+- A version is the size, the time and the inode of a file, as for every read. A program that writes as many bytes in place and then puts the old time back is not noticed. The time of the last change of the inode would tell, but it also moves with every new permission or link, and a file that is being edited would count as changed then.
 - A link that an agent puts in the place of a file after the tree was read is followed, as everywhere in the explorer. The agent has the same rights on that machine as the user.
 - A program that takes promised files can wait without a word when the host is slow. The explorer shows the transfer.
 - Promises on macOS can be compiled but not tried here. They are marked as unproven until somebody has.

@@ -54,9 +54,23 @@ fn walk(root: &str, until: Instant) -> Result<Tree, Code> {
             "" => root.to_owned(),
             below => format!("{}/{below}", root.trim_end_matches('/')),
         };
-        let listed = fs::read_dir(&path).and_then(|all| all.collect::<Result<Vec<_>, _>>());
+        let listed = fs::read_dir(&path).and_then(|all| {
+            let mut items = Vec::new();
+            for item in all {
+                if items.len() > MAX_ENTRIES || Instant::now() > until {
+                    return Ok(None);
+                }
+                items.push(item?);
+            }
+            Ok(Some(items))
+        });
         let mut items = match listed {
-            Ok(items) => items,
+            Ok(Some(items)) => items,
+            // It is read no further than a tree can go.
+            Ok(None) => {
+                tree.incomplete = true;
+                return Ok(tree);
+            }
             Err(error) if folder.is_empty() => {
                 return Err(match error.kind() {
                     ErrorKind::NotFound => Code::NotFound,
@@ -144,7 +158,7 @@ mod tests {
         }
         symlink("/", at("way")).unwrap();
         fs::write(at("bad\nname"), "").unwrap();
-        fs::create_dir(at(".0123.splitty-upload")).unwrap();
+        fs::create_dir(at(".0123456789abcdef.splitty-upload")).unwrap();
         nix::unistd::mkfifo(&at("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
         let root = dir.path().to_str().unwrap();
         let tree = walk(root, soon()).unwrap();

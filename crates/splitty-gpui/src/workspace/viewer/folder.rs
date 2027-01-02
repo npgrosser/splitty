@@ -55,12 +55,13 @@ pub(in crate::workspace) struct Explorers {
 }
 
 impl Explorers {
-    fn download_dir(&self) -> std::io::Result<std::path::PathBuf> {
+    /// Finds the folder for downloads. That can wait for a disk.
+    fn download_dir(&self) -> impl FnOnce() -> std::io::Result<std::path::PathBuf> + Send {
         #[cfg(all(test, feature = "ui-test-support"))]
-        if let Some(folder) = &self.downloads {
-            return Ok(folder.clone());
-        }
-        splitty_client_core::native_workspace::download_dir()
+        let chosen = self.downloads.clone();
+        #[cfg(not(all(test, feature = "ui-test-support")))]
+        let chosen: Option<std::path::PathBuf> = None;
+        move || chosen.map_or_else(splitty_client_core::native_workspace::download_dir, Ok)
     }
 }
 

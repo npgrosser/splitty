@@ -145,6 +145,11 @@ impl Commands {
                 mpsc::error::TrySendError::Closed(_) => NotSent::Closed,
             })
     }
+    /// Waits until the queue takes the command.
+    pub(crate) async fn send(&self, command: WorkerCommand) -> Result<(), NotSent> {
+        let sent = self.sender.send(command.in_window(self.window)).await;
+        sent.map_err(|_| NotSent::Closed)
+    }
     /// The same queue, as another window writes to it.
     pub(crate) fn for_window(&self, window: WindowId) -> Self {
         Self {

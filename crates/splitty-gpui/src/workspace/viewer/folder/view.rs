@@ -373,7 +373,7 @@ impl Workspace {
                 .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
         };
         let remote = self.selected_model().and_then(|s| s.target());
-        let can_write = self.selected_model().is_some_and(|s| s.writes_supported());
+        let can_write = self.saves_files(key);
         let toolbar = bar()
             .child(action_button(key, Action::Back, cx).disabled(folder.back.is_empty()))
             .when(!compact, |bar| {

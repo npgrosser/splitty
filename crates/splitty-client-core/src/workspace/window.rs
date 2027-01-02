@@ -346,6 +346,13 @@ impl WindowWorkspace {
         })
     }
 
+    /// Whether files of a source can be saved from here.
+    pub fn saves_files(&self, id: SourceId) -> bool {
+        let source = self.source(id);
+        source.is_some_and(SourceWorkspace::writes_supported)
+            && self.passes_on(id, splitty_core::protocol::capability::VIEWER_WRITE)
+    }
+
     /// Whether the machine of a source compares from where a branch began, and
     /// answers questions about a checkout.
     pub fn compares_branches(&self, id: SourceId) -> bool {

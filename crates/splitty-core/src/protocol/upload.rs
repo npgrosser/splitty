@@ -72,12 +72,15 @@ impl Exact {
     /// repeat what a peer has sent in an error.
     pub fn is_valid(value: &serde_json::Value) -> bool {
         value.as_object().is_some_and(|fields| {
-            fields.iter().all(|(name, value)| match name.as_str() {
+            let are_known = fields.iter().all(|(name, value)| match name.as_str() {
                 "mode" => value.as_u64().is_some_and(|mode| mode <= 0o777),
                 "number" => value.is_boolean(),
                 "replaces" => value.as_str().is_some_and(|version| version.len() <= 128),
                 _ => false,
-            })
+            });
+            // Only one of the two ways around a name that is taken.
+            let numbers = fields.get("number").and_then(|it| it.as_bool()) == Some(true);
+            are_known && !(numbers && fields.contains_key("replaces"))
         })
     }
 }
@@ -209,6 +212,9 @@ pub struct Upload {
     received: u64,
     destination: Option<PathBuf>,
     exact: Option<Exact>,
+    /// The folder of the destination, which can get another name meanwhile.
+    #[cfg(unix)]
+    within: Option<fs::File>,
 }
 
 impl Upload {
@@ -307,6 +313,10 @@ impl Upload {
             }
         };
         Ok(Self {
+            #[cfg(unix)]
+            within: destination
+                .as_ref()
+                .and_then(|_| fs::File::open(dir.parent()?).ok()),
             dir,
             path,
             file: Some(file),
@@ -315,6 +325,24 @@ impl Upload {
             destination,
             exact: None,
         })
+    }
+
+    /// Remove what is staged also where its folder has another name by now.
+    #[cfg(unix)]
+    fn remove_within(&self) -> Option<()> {
+        use nix::unistd::{unlinkat, UnlinkatFlags};
+        use std::os::fd::AsRawFd as _;
+        let within = Some(self.within.as_ref()?.as_raw_fd());
+        let dir = Path::new(self.dir.file_name()?);
+        let file = dir.join(self.path.file_name()?);
+        // A finished one has left already.
+        let _ = unlinkat(within, &file, UnlinkatFlags::NoRemoveDir);
+        unlinkat(within, dir, UnlinkatFlags::RemoveDir).ok()
+    }
+
+    #[cfg(not(unix))]
+    fn remove_within(&self) -> Option<()> {
+        None
     }
 
     /// Write `bytes`, which start at `offset` of the file. Blocking.
@@ -376,7 +404,9 @@ impl Drop for Upload {
         // `finish` takes the path; an upload that still has one is abandoned.
         if !self.path.as_os_str().is_empty() {
             self.file = None;
-            remove_dir(&self.dir);
+            if self.remove_within().is_none() {
+                remove_dir(&self.dir);
+            }
         }
     }
 }
@@ -442,7 +472,10 @@ fn unfinished_name() -> String {
 
 /// Whether a listing leaves out this name: an upload that is not finished.
 pub fn is_unfinished(name: &str) -> bool {
-    name.starts_with('.') && name.ends_with(UNFINISHED)
+    let random = name.strip_prefix('.');
+    let random = random.and_then(|name| name.strip_suffix(UNFINISHED));
+    let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    random.is_some_and(|it| it.len() == 16 && it.bytes().all(is_digit))
 }
 
 /// A new directory for one upload under a name from `path`, mode 0700; a name
@@ -764,6 +797,51 @@ mod tests {
         assert_eq!(path.file_name().unwrap(), "outside.txt");
         assert_eq!(path.parent().unwrap().parent(), Some(store.as_path()));
         assert!(!tmp.path().join("outside.txt").exists());
+    }
+
+    #[test]
+    fn a_name_is_free_or_replaces_a_version_and_not_both() {
+        use serde_json::json;
+        for (exact, is_valid) in [
+            (json!({}), true),
+            (json!({"mode": 0o644, "number": true}), true),
+            (json!({"number": false, "replaces": "f-1-2-3"}), true),
+            (json!({"number": true, "replaces": "f-1-2-3"}), false),
+            (json!({"mode": 0o4755}), false),
+            (json!({"path": "/etc"}), false),
+        ] {
+            assert_eq!(Exact::is_valid(&exact), is_valid, "{exact}");
+        }
+        assert!(is_unfinished(&unfinished_name()));
+        for name in [
+            ".notes.splitty-upload",
+            ".splitty-upload",
+            "a.splitty-upload",
+        ] {
+            assert!(!is_unfinished(name), "{name}");
+        }
+    }
+
+    /// The folder of an upload has got another name before it ends.
+    #[cfg(unix)]
+    #[test]
+    fn an_upload_leaves_nothing_in_a_folder_that_has_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        fs::create_dir(at("0")).unwrap();
+        for (number, is_complete) in [(1, false), (2, true)] {
+            let (docs, moved) = (at(&format!("{}", number - 1)), at(&format!("{number}")));
+            let mut upload = Upload::begin_exact(&docs, "a", 2, Exact::default()).unwrap();
+            upload.append(0, b"1").unwrap();
+            fs::rename(&docs, &moved).unwrap();
+            if is_complete {
+                upload.append(1, b"2").unwrap();
+                assert_eq!(upload.finish().unwrap_err().code(), Some("not_found"));
+            } else {
+                drop(upload);
+            }
+            assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+        }
     }
 
     /// terminal-sessions, Chunked File Uploads, Chunk out of order; more

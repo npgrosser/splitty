@@ -139,7 +139,13 @@ fn differs_in_case_only(from: &Path, to: &Path) -> bool {
         let entry = fs::symlink_metadata(path).ok()?;
         Some((entry.dev(), entry.ino()))
     };
-    from != to && lower(from) == lower(to) && entry(from).is_some() && entry(from) == entry(to)
+    let is_same = lower(from) == lower(to) && entry(from).is_some() && entry(from) == entry(to);
+    // A file can have both names where case counts.
+    let has_both = || {
+        let mut names = fs::read_dir(to.parent()?).ok()?.flatten();
+        Some(names.any(|other| Some(other.file_name().as_os_str()) == to.file_name()))
+    };
+    from != to && is_same && has_both() == Some(false)
 }
 
 #[cfg(not(unix))]
@@ -228,6 +234,14 @@ mod tests {
         );
         assert_eq!(rename("a", "A").done[0].to, at("A"));
         assert_eq!(fs::read_to_string(at("A")).unwrap(), "a");
+        // Where case counts, a file can have both names already.
+        if fs::hard_link(at("b"), at("B")).is_ok() {
+            assert_eq!(
+                refused(&rename("b", "B")),
+                [(at("b").as_str(), Code::Exists)]
+            );
+            fs::remove_file(at("B")).unwrap();
+        }
 
         let create = |name: &str, existing| {
             carry_out(&Action::CreateFolder {

@@ -134,7 +134,7 @@ const LOCAL_HUB: [&str; 4] = [
 /// Each of these brings an operation of its own. A service on the way to a host
 /// ends the connection when it meets one that it does not know, so they hold
 /// for the host only where that service offers them too.
-pub const OPERATIONS: &[&str] = &[VIEWER_FILES, BRANCH_CHANGES];
+pub const OPERATIONS: &[&str] = &[VIEWER_WRITE, VIEWER_FILES, BRANCH_CHANGES];
 
 /// What every connection is told after the hub's capabilities.
 const SESSION: [&str; 27] = [
