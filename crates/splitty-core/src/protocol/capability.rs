@@ -103,6 +103,9 @@ pub const VIEWER_TREES: &str = "viewer-trees-v1";
 /// Uploads that keep their names, and what to do where one is taken
 /// (`protocol::upload`).
 pub const UPLOAD_EXACT: &str = "upload-exact-v1";
+/// Comparisons from where a branch left another one, the operation that changes
+/// a comparison, and questions about a checkout (`protocol::checkout`).
+pub const BRANCH_CHANGES: &str = "branch-changes-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -128,13 +131,13 @@ const LOCAL_HUB: [&str; 4] = [
     HUB_HOST_STATE,
 ];
 
-/// What every connection is told after the hub's capabilities.
 /// Each of these brings an operation of its own. A service on the way to a host
 /// ends the connection when it meets one that it does not know, so they hold
 /// for the host only where that service offers them too.
-pub const OPERATIONS: &[&str] = &[VIEWER_FILES];
+pub const OPERATIONS: &[&str] = &[VIEWER_FILES, BRANCH_CHANGES];
 
-const SESSION: [&str; 26] = [
+/// What every connection is told after the hub's capabilities.
+const SESSION: [&str; 27] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -158,6 +161,7 @@ const SESSION: [&str; 26] = [
     VIEWER_FILES,
     VIEWER_TREES,
     UPLOAD_EXACT,
+    BRANCH_CHANGES,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

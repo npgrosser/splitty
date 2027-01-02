@@ -20,7 +20,6 @@ mod arrange;
 mod assets;
 mod changes;
 mod folders;
-mod git;
 mod tree;
 mod write;
 use std::io;
@@ -44,6 +43,7 @@ use tokio::sync::Semaphore;
 
 use super::files::{self, OpenError};
 use super::sender::ClientSender;
+use crate::git;
 
 /// The largest file a viewer pane shows.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -76,8 +76,9 @@ pub enum Code {
     /// The file or folder is in no Git working tree.
     NotARepository,
     Revision,
+    /// The branches have none, or the repository does not know it.
+    NoCommonCommit,
     GitTimeout,
-    DiffTooLarge,
     TooLarge,
     Unreadable,
     Changed,
@@ -92,15 +93,15 @@ pub enum Code {
 }
 
 impl Code {
-    fn message(self) -> &'static str {
+    pub(super) fn message(self) -> &'static str {
         match self {
             Code::UnknownPane => "No viewer pane has this ID",
             Code::NotFound => "The file does not exist",
             Code::Git => "Could not read Git changes. Check that Git is installed and this is a working tree.",
             Code::NotARepository => "This is in no Git working tree.",
-            Code::Revision => "Git could not resolve the requested commit.",
+            Code::Revision => "Git could not resolve the requested commit or branch.",
+            Code::NoCommonCommit => "Git knows no commit that both branches have. In a shallow clone the history may be cut off before it.",
             Code::GitTimeout => "The comparison took longer than ten seconds.",
-            Code::DiffTooLarge => "The comparison exceeds 8 MiB total or 2 MiB for one file.",
             Code::NotAFile => "Only regular files can be shown",
             Code::TooLarge => "The document is too large to show",
             Code::Unreadable => "The file cannot be read",
@@ -111,6 +112,22 @@ impl Code {
             Code::ReadOnly => "The file may not be written",
             Code::NoSpace => "There is no room left for the file",
             Code::OtherDisk => "The folder is on another file system",
+        }
+    }
+}
+
+impl From<git::Error> for Code {
+    fn from(error: git::Error) -> Self {
+        match error {
+            git::Error::Git | git::Error::TooLarge => Self::Git,
+            git::Error::NotARepository => Self::NotARepository,
+            git::Error::Unknown => Self::Revision,
+            git::Error::Unrelated => Self::NoCommonCommit,
+            git::Error::TimedOut => Self::GitTimeout,
+            git::Error::Busy => Self::Busy,
+            git::Error::Missing => Self::NotFound,
+            git::Error::NotAFolder => Self::NotAFile,
+            git::Error::Unreadable => Self::Unreadable,
         }
     }
 }
@@ -667,8 +684,11 @@ fn whole_document(
         ViewerSource::Text {
             diff: Some(diff), ..
         } => {
+            if !diff.is_valid() {
+                return Err(Code::Invalid);
+            }
             let lease = reserve(MAX_FILE_BYTES)?;
-            let bytes = git::read(diff)?;
+            let bytes = git::compare(diff)?;
             let version = format!("d-{}", hex::encode(Sha256::digest(&bytes)));
             Ok((version, bytes, lease))
         }
@@ -1012,6 +1032,10 @@ mod tests {
                 "bad",
                 json!({"kind":"diff","directory":root,"base":"no-such-ref"}),
             ),
+            (
+                "branch",
+                json!({"kind":"diff","directory":root,"branch":true}),
+            ),
         ]);
         let (reads, mut rx) = reads(store);
         let ask = |pane: &str| reads.read(&json!({"requestId":"r","paneId":pane,"offset":0}));
@@ -1030,6 +1054,12 @@ mod tests {
         }
         ask("bad");
         assert_eq!(answer(&mut rx).await["code"], "revision");
+        // A new file comes with its content where a branch is compared.
+        ask("branch");
+        let text = String::from_utf8(decoded(&answer(&mut rx).await)).unwrap();
+        for words in ["-base\n+working", "+++ b/another", "+private content"] {
+            assert!(text.contains(words), "{text}");
+        }
         // The changes of a file and of a folder take the same care.
         let (changes, mut answers) = super::tests::reads(store_showing(&[("d", self::file(root))]));
         for (name, words) in [
@@ -1067,7 +1097,87 @@ mod tests {
         ]);
         std::fs::write(&file, "z".repeat(1_100_000)).unwrap();
         ask("work");
-        assert_eq!(answer(&mut rx).await["code"], "diff_too_large");
+        let text = String::from_utf8(decoded(&answer(&mut rx).await)).unwrap();
+        for words in [
+            "diff --git a/example b/example\n",
+            "\nNot shown: this file has more than 2 MiB of changes\n",
+            "\nUntracked: another\n",
+        ] {
+            assert!(text.contains(words), "one file hides no other: {text}");
+        }
+        assert!(!root.join("unexpected").exists());
+    }
+
+    /// viewer-panes, Changes Since The Last Commit (Since the branch began) and
+    /// Comparisons From A Branch (Everything is committed), over the wire.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_work_of_a_branch_is_read_although_it_is_committed() {
+        use splitty_core::mux::diff::Heading;
+        use splitty_core::protocol::changes::{FileChange, FolderChanges, Status};
+        let repo = crate::git::testing::Repo::new();
+        repo.git(&["checkout", "-q", "-b", "fix"]);
+        repo.commit("src/work", "work\n");
+        repo.commit("base", "edited\n");
+        let of = |branch: bool| json!({"kind":"diff","directory":repo.root,"branch":branch});
+        let store = store_showing(&[
+            ("d", file(&repo.root)),
+            ("f", file(&repo.root.join("base"))),
+            ("plain", of(false)),
+            ("branch", of(true)),
+            (
+                "gone",
+                json!({"kind":"diff","directory":repo.root,"branch":true,"base":"gone"}),
+            ),
+        ]);
+        let (reads, mut rx) = reads(store);
+        macro_rules! answer_to {
+            ($pane:expr, $more:tt) => {{
+                let mut request = json!({"requestId":"r","paneId":$pane,"offset":0});
+                let more = json!($more);
+                request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                reads.read(&request);
+                answer(&mut rx).await
+            }};
+        }
+        assert_eq!(decoded(&answer_to!("plain", {})), b"");
+        let text = String::from_utf8(decoded(&answer_to!("branch", {}))).unwrap();
+        let (heading, is_all) = Heading::read(&text);
+        let since = heading.standing.since.expect("the start of the branch");
+        assert_eq!(
+            (since.name.as_str(), since.ahead, is_all),
+            ("main", 2, false)
+        );
+        assert!(text.contains("+++ b/src/work"), "{text}");
+        assert_eq!(answer_to!("gone", {})["code"], "revision");
+
+        let folder = json!({"directory": repo.root});
+        let list = |answer: &Value| -> FolderChanges {
+            serde_json::from_slice(&decoded(answer)).expect("a list")
+        };
+        let last = list(&answer_to!("d", {"browse": folder, "changes": {}}));
+        assert!(last.entries.is_empty());
+        assert_eq!(last.standing.branch.as_deref(), Some("fix"));
+        let since = json!({"since": {}});
+        let marks = list(&answer_to!("d", {"browse": folder, "changes": since}));
+        assert_eq!(marks.entries.len(), 2);
+        assert_eq!(marks.standing.since.expect("the start").name, "main");
+
+        let first = answer_to!("f", {"changes": since});
+        let change: FileChange = serde_json::from_slice(&decoded(&first)).unwrap();
+        assert_eq!(change.status, Status::Modified);
+        let version = &first["version"];
+        let again = answer_to!("f", {"changes": since, "ifVersion": version});
+        assert_eq!(again["type"], "viewer.unchanged", "{again}");
+        let other = json!({"since": {"base": "main"}});
+        let other = answer_to!("f", {"changes": other, "ifVersion": version});
+        assert_eq!(other["type"], "viewer.chunk", "another question");
+        for base in ["--exec=x", "a\u{202e}b"] {
+            let wrong = json!({"since": {"base": base}});
+            assert_eq!(answer_to!("f", {"changes": wrong})["code"], "invalid");
+        }
+        let stale = json!({"since": {}, "documentVersion": "f-1-1-1"});
+        assert_eq!(answer_to!("f", {"changes": stale})["code"], "changed");
     }
 
     /// viewer-panes, Changes Since The Last Commit.

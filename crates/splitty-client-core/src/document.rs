@@ -105,7 +105,8 @@ impl FolderRead {
 }
 
 /// What a pane's file or the files below its folder changed since the last
-/// commit. The ID stays local and tells late answers apart.
+/// commit, or since the branch left another one. The ID stays local and tells
+/// late answers apart.
 #[derive(Clone, Debug)]
 pub struct ChangesRead {
     pub id: Uuid,
@@ -113,6 +114,7 @@ pub struct ChangesRead {
     pub target: Option<Browse>,
     /// The version of the file that is shown.
     pub document: Option<String>,
+    pub since: Option<changes::Fork>,
 }
 
 impl ChangesRead {
@@ -121,6 +123,7 @@ impl ChangesRead {
             id: Uuid::new_v4(),
             target,
             document,
+            since: None,
         }
     }
 
@@ -473,6 +476,7 @@ impl DocumentRead {
             if let Some(read) = &self.changes {
                 message["changes"] = json!(changes::Request {
                     document_version: read.document.clone(),
+                    since: read.since.clone(),
                 });
             }
             if let Some(request) = &self.html_assets {

@@ -16,6 +16,7 @@
 
 pub mod capability;
 pub mod changes;
+pub mod checkout;
 pub mod dispatcher;
 pub mod entries;
 pub mod folders;

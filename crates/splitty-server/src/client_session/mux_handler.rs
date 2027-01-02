@@ -260,10 +260,12 @@ impl MuxHandler {
             .and_then(|v| v.as_str())
             .map(String::from);
         // The viewer pane an annotation op names, reported back if the op is
-        // rejected (`viewer-annotations`).
+        // rejected (`viewer-annotations`). So is the one whose comparison was
+        // to change.
         let annotation_op = matches!(
             op_type.as_str(),
-            "put_annotations"
+            "set_comparison"
+                | "put_annotations"
                 | "remove_annotations"
                 | "put_replies"
                 | "remove_replies"
@@ -748,6 +750,7 @@ mod tests {
             "viewer-files-v1",
             "viewer-trees-v1",
             "upload-exact-v1",
+            "branch-changes-v1",
             "tab-group-transfer-v1",
             "port-catalog-v1",
             "terminal-state-v1",
@@ -2547,6 +2550,11 @@ mod tests {
                     "ids": ["rep-1"],
                 }),
                 "remove_replies",
+            ),
+            // The pane shows a file, and nothing that compares.
+            (
+                serde_json::json!({"type": "set_comparison", "paneId": "v1", "branch": true}),
+                "set_comparison",
             ),
         ] {
             assert!(a.try_handle(&message(op).to_string()).await);

@@ -6,11 +6,13 @@
 //! - [`hub`] — the remote screen hub: native host streams to a host's daemon over SSH.
 //! - [`service`] — shared operations and native request authority.
 //! - [`client_session`] — common session loop, registrations, codec and ordered delivery.
+//! - `git` — what has changed in a repository, read without leaving a trace in it.
 
 pub mod cli;
 pub mod client_session;
 #[cfg(unix)]
 pub mod control;
+mod git;
 pub mod host;
 pub mod hub;
 pub mod jobs;

@@ -201,7 +201,7 @@ async fn read(socket: &mut Socket, read: serde_json::Value) -> serde_json::Value
         let answer = json_of(next(socket).await);
         if answer["type"]
             .as_str()
-            .is_some_and(|kind| kind.starts_with("viewer."))
+            .is_some_and(|kind| kind.starts_with("viewer.") || kind.starts_with("git."))
         {
             assert_eq!(answer["requestId"], read["requestId"], "{answer}");
             return answer;
@@ -234,12 +234,14 @@ async fn a_window_reads_a_document_over_its_own_connection() {
         );
         let mut socket = served.open_local().await;
         let welcome = message_type(&mut socket, "mux.welcome").await;
-        assert!(
-            welcome["capabilities"]
-                .as_array()
-                .is_some_and(|all| all.contains(&json!("viewer-v1"))),
-            "{welcome}"
-        );
+        for capability in ["viewer-v1", "branch-changes-v1"] {
+            assert!(
+                welcome["capabilities"]
+                    .as_array()
+                    .is_some_and(|all| all.contains(&json!(capability))),
+                "{welcome}"
+            );
+        }
 
         let first = read(
             &mut socket,
@@ -290,6 +292,13 @@ async fn a_window_reads_a_document_over_its_own_connection() {
         )
         .await;
         assert_eq!(terminal["code"], "unknown_pane");
+        // mux-protocol, Questions About A Checkout (No repository).
+        for kind in ["git.summary", "git.choices"] {
+            let question = json!({"type": kind, "requestId": "r6", "directory": dir.path()});
+            let answer = read(&mut socket, question).await;
+            assert_eq!(answer["type"], "git.failed", "{answer}");
+            assert_eq!(answer["code"], "not_a_repository");
+        }
         assert_eq!(
             served
                 .state

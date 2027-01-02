@@ -14,30 +14,46 @@ What is reviewed is the work on a branch, whether or not it is committed. One ru
 
 The service decides, from what the repository has:
 
-1. Candidates are the branch that `refs/remotes/origin/HEAD` names, with the local branch of the same name. Without it, `main` and `master`, local and of `origin`. Without those, in a linked worktree, the branch of the main checkout.
+1. Candidates are the branch that `refs/remotes/origin/HEAD` names, with the local branch of the same name. Without it, also where it names a branch that is gone, `main` and `master`, local and of `origin`. Without those, in a linked worktree, the branch of the main checkout.
 2. For each candidate that exists, the fork is `git merge-base <candidate> HEAD`. The candidate whose fork has the fewest commits up to `HEAD` wins, the local one on a tie. A local `main` that is behind `origin/main`, or ahead of it, would otherwise show commits of others.
-3. Where `HEAD` is on one of the candidates itself, or there is none, the comparison begins at the last commit.
-4. A branch named by the user replaces the candidates.
+3. Where `HEAD` is on one of the candidates itself, or there is none, the comparison begins at the last commit. Before the first commit it begins at the tree without files.
+4. A branch named by the user replaces the candidates. It is looked up as a local branch, then as one of a remote, always by its full name, so that no name can be an option, a tag or another way to write a commit. `HEAD` as the name means the last commit.
 
 The comparison is the working tree against the fork commit: commits, staged and unstaged edits together. New files that Git does not ignore count as added, with their content.
+
+What a branch has changed can not be read from `git status`: on a branch where everything is committed it is empty. So marks, patches and numbers all come from the comparison with the fork. The status only adds which files Git does not know yet and which have conflicts.
+
+The nearest branch can already hold everything, such as a local `main` after a merge that nobody has pushed. The rule stays as it is, and the answer names the other candidates that exist. The window then says that the branch is merged there and offers `origin/main` beside it.
+
+Where the repository knows no commit that both branches have, the answer is a failure of its own. That is so for a branch that began without the history of the other one, and in a shallow clone that ends too early. The rule takes a related candidate before an unrelated one.
 
 ### In the record and on the wire
 
 - `GitComparison` gains `branch: true`, alone for the rule above or with `base` for a named branch. `branch` excludes `staged`.
 - In the stored record `branch` lies beside `diff`, not inside it. Earlier services and clients refuse unknown fields inside `diff`, and a record that a service does not know costs it the whole workspace after a downgrade. Without the field they show an ordinary comparison.
-- The operation `set_comparison` gives a comparison pane another `directory`, `staged`, `base` or `branch`. It raises the revision and keeps the annotations, which are anchored again in the new patch. Reopening an identical comparison still selects its pane.
-- The patch begins with lines of the form `Untracked: …` that comparisons already have: `Branch:`, `Since:` with name and commit, `Commits:` and `Behind:`. What the pane says about the comparison therefore always fits the patch in view. Earlier clients skip lines before the first file.
-- `viewer.read` takes `changes.since: { base?: string }` for a file or folder. Without `since` the last commit counts, as before. The stamp of a file's answer covers the commits that the fork depends on.
-- `git.summary { requestId, directory, base? }` answers `{ branch?, since?: { name, commit, ahead, behind }, files, added, removed }`, and `git.choices { requestId, directory }` the branches, most recent first and at most 200, and the worktrees of the repository with path and branch. They are about a checkout and need no pane. Failures are `git.failed` with the codes of viewer reads.
-- One capability, `branch-changes-v1`, covers all of it.
+- The operation `set_comparison` replaces `staged`, `base` and `branch` of a comparison pane together. It raises the revision and keeps the annotations, which are anchored again in the new patch. Reopening an identical comparison still selects its pane. The directory stays: another worktree is another review, with comments of its own, and opens with `open_viewer` beside the pane. While a process waits for the review of the pane the operation is refused, like the replacement of a text, since the answer would judge what that process never showed. Only a window sends it.
+- "Not committed" is `branch` with the base `HEAD`: unlike `base: "HEAD"` alone it holds new files with their content.
+- The patch begins with lines of the form `Untracked: …` that comparisons already have: `Branch:`, `Since:` with name and commit, `Commits:` and `Behind:`, an `Other:` for each further candidate, and `Unlisted:` with the number of files that not even their names have room for. What the pane says about the comparison therefore always fits the patch in view. Earlier clients skip lines before the first file.
+- `viewer.read` takes `changes.since: { base?: string }` for a file or folder. Without `since` the last commit counts, as before. The stamp of a file's answer covers the question and the refs that the fork depends on. A folder's answer also says what its entries compare with, in the form of the summary below.
+- `git.summary { requestId, directory, base? }` is answered with `git.summarized { branch?, since?: { name, commit, ahead, behind }, others?, files, added, removed }`, and `git.choices { requestId, directory }` with `git.listed`: the branches, most recent first and at most 200, and the other worktrees of the repository with path and branch. They are about a checkout and need no pane. Failures are `git.failed` with the codes of viewer reads.
+- Git runs on private metadata and would name only that one worktree. The service therefore reads `worktrees/*/gitdir` and `HEAD` itself, bounded, and leaves out what is gone. The main checkout is the folder around the shared files, unless these have no index, as in a bare repository.
+- One capability, `branch-changes-v1`, covers all of it. `git.summary` and `git.choices` are new session operations, and a relay ends the connection of a host when it meets one that it does not know. They go to a host only if the local service announces the capability as well.
 
 ### Limits
 
-A file with more than 2 MiB of changes keeps its header and one line that says so. Beyond 8 MiB in total the remaining files are treated alike. New files follow the same limits, and beyond 2,048 of them only their names are listed. Time, concurrency and isolation stay as they are. Summaries and choices run at most two at a time per connection, apart from reads.
+A file with more than 2 MiB of changes keeps its header and one line, `Not shown: …`, that says so. A comparison has at most 8 MiB, 200,000 lines and 5,000 files, the limits of what reads it, so that one file with many short lines hides the others as little as a large one. A file that no longer fits is treated alike, while smaller ones after it still fit. 1 MiB is kept for the names of such files, and what has no room even there is counted. New files follow the same limits, and beyond 2,048 of them only their names are listed. A new file that cannot be read and a repository inside this one are named with that reason.
+
+Git treats files above a threshold as binary. The threshold rises from 2 to 8 MiB, the size of what a viewer pane shows, so that a small edit in a large file shows as that edit.
+
+Time and concurrency stay as they are. Summaries and choices run at most two at a time per connection, apart from reads, and four in the service.
 
 ### New files
 
-Git lists them only by name. The patch of a new file is either written by the service from its bytes or made by Git from a private index that holds the path with the intent to add. Neither may write an object into the repository.
+Git lists them only by name. `git add --intent-to-add` would have it compare them, and writes an object for the empty file into the repository. Instead the service puts the paths into its private index with the ID of the empty file, which needs no object, since Git reads the working tree for them. A patch that the service writes from the bytes of a file would do without this, but would need Git's rules for binary files, attributes, modes and quoted names once more, and would show a file that was moved without staging it as deleted and new.
+
+The private metadata now has an object directory of its own too, with the repository's as its alternate. So Git has no place in the repository where it could write, whatever a version of it does.
+
+The service checks each path before it goes into the index, by size, kind and whether it can be read, because Git gives up on all files for one that it cannot read. Together these files are no larger than what a comparison has room for.
 
 ### In the window
 

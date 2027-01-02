@@ -275,7 +275,7 @@ pub enum ViewerSource {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         page: bool,
         /// Older clients show the unified patch as text.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(flatten, with = "super::diff::record")]
         diff: Option<super::diff::Comparison>,
     },
 }

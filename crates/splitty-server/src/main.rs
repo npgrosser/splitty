@@ -138,6 +138,10 @@ enum Commands {
         /// Show staged changes against HEAD
         #[arg(long)]
         staged: bool,
+        /// Show everything since this branch left the main branch or BRANCH:
+        /// its commits, other edits and new files
+        #[arg(long, value_name = "BRANCH", num_args = 0..=1, conflicts_with_all = ["base", "staged"])]
+        branch: Option<Option<String>>,
         /// Open beside this pane
         #[arg(long)]
         split: bool,
@@ -766,6 +770,7 @@ async fn async_main() {
         Commands::Diff {
             base,
             staged,
+            branch,
             split,
             pane,
             screen,
@@ -773,10 +778,12 @@ async fn async_main() {
             handle_ctl(async {
                 let cwd =
                     std::env::current_dir().map_err(|e| cli::CliError::Usage(e.to_string()))?;
+                let is_branch = branch.is_some();
                 let request = cli::viewer::prepare_diff(
                     &cwd,
-                    base,
+                    base.or(branch.flatten()),
                     staged,
+                    is_branch,
                     &resolve_screen(&screen),
                     &resolve_pane(&pane),
                     split,
@@ -2150,6 +2157,17 @@ mod editor_cli_tests {
             }
         ));
         assert!(Cli::try_parse_from(["splitty", "diff", "--staged", "HEAD"]).is_err());
+        let branch = |words: &[&str]| {
+            let words = ["splitty", "diff", "--branch"].iter().chain(words);
+            match Cli::try_parse_from(words).ok()?.command {
+                Commands::Diff { branch, split, .. } => Some((branch?, split)),
+                _ => None,
+            }
+        };
+        assert_eq!(branch(&["--split"]), Some((None, true)));
+        assert_eq!(branch(&["develop"]), Some((Some("develop".into()), false)));
+        assert_eq!(branch(&["--staged"]), None);
+        assert_eq!(branch(&["develop", "HEAD"]), None);
         assert!(
             matches!(Cli::try_parse_from(["splitty","diff","HEAD~1"]).unwrap().command,Commands::Diff{base:Some(base),..} if base=="HEAD~1")
         );

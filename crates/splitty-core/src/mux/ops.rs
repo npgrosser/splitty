@@ -348,6 +348,21 @@ pub enum ScreenOp {
         beside: bool,
     },
 
+    /// Give a comparison pane something else to compare in its directory, with
+    /// the fields of [`super::diff::Comparison`]. Its annotations stay. Only a
+    /// window's mux connection sends it (`mux-protocol`, Changing A
+    /// Comparison).
+    #[serde(rename_all = "camelCase")]
+    SetComparison {
+        pane_id: PaneId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        staged: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        branch: bool,
+    },
+
     /// Add annotations to a viewer pane, or replace those with the same ID in
     /// their place. Only a window's mux connection sends it
     /// (`viewer-annotations`).

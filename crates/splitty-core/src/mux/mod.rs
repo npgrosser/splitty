@@ -192,8 +192,11 @@ pub enum MuxError {
     )]
     ViewerPathInvalid,
 
-    #[error("invalid comparison directory or Git revision")]
+    #[error("invalid comparison directory, Git revision or name of a branch")]
     InvalidDiff,
+
+    #[error("pane {0} shows no comparison")]
+    NotAComparison(PaneId),
 
     #[error(
         "several files in one viewer are at most {} different pictures (png, jpg, jpeg, gif, webp, svg)",

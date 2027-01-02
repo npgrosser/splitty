@@ -6,12 +6,13 @@
 //! open a viewer, annotate one, its threads).
 //! Both return `(new_state, effects)` without performing any I/O.
 
+use super::diff::Comparison;
 use super::effects::Effect;
 use super::job_reducer::{mark_closing_jobs, reduce_create_job, reduce_update_job};
 use super::ops::{Direction, Op, ScreenOp, ViewerPlacement};
 use super::state::*;
 use super::validate::{
-    arranged_root, validate_agent_reply, validate_review_wait, validate_screen_op,
+    arranged_root, other_comparison, validate_agent_reply, validate_review_wait, validate_screen_op,
 };
 use super::MuxError;
 use crate::ids::*;
@@ -866,6 +867,16 @@ pub fn reduce_screen(
             vec![],
         ),
 
+        ScreenOp::SetComparison {
+            pane_id,
+            staged,
+            base,
+            branch,
+        } => {
+            let other = other_comparison(&state, &pane_id, staged, base, branch)?;
+            (reduce_set_comparison(state, &pane_id, other)?, vec![])
+        }
+
         ScreenOp::PutAnnotations {
             pane_id,
             annotations,
@@ -1459,6 +1470,23 @@ fn viewer_mut<'a>(
         .get_mut(pane_id)
         .and_then(|pane| pane.viewer.as_mut())
         .ok_or_else(|| MuxError::NotAViewerPane(pane_id.clone()))
+}
+
+/// Show another comparison in the pane. A window anchors the annotations again
+/// in its patch.
+fn reduce_set_comparison(
+    mut state: ScreenState,
+    pane_id: &PaneId,
+    comparison: Comparison,
+) -> Result<ScreenState, MuxError> {
+    let title = comparison.title();
+    let viewer = viewer_mut(&mut state, pane_id)?;
+    viewer.source = comparison.source();
+    viewer.revision += 1;
+    if let Some(pane) = state.panes.get_mut(pane_id) {
+        pane.title = Some(title);
+    }
+    Ok(state)
 }
 
 /// Replace each annotation with the same ID in its place, keeping its number
@@ -8189,6 +8217,116 @@ mod tests {
                 page: false,
             }
         );
+    }
+
+    /// mux-protocol, Changing A Comparison: the pane compares something else
+    /// in the same directory, with its annotations and a raised revision. A
+    /// pane without a comparison refuses it, and so does one whose review
+    /// somebody waits for.
+    #[test]
+    fn a_comparison_pane_compares_something_else() {
+        let store = store_with(two_pane_screen());
+        let screen_id = ScreenId::from("screen1");
+        let wire = serde_json::json!({
+            "paneId": "p1", "newPaneId": "v1", "placement": "tab",
+            "source": {"kind": "diff", "directory": "/w/app"},
+        });
+        store
+            .dispatch_screen(&screen_id, open_viewer(wire))
+            .expect("the unstaged changes");
+        store
+            .dispatch_screen(&screen_id, put("v1", vec![comment(&ann(1), "Why cache?")]))
+            .expect("annotated");
+        let set = |fields: serde_json::Value| -> ScreenOp {
+            let mut op = serde_json::json!({"type": "set_comparison", "paneId": "v1"});
+            let added = fields.as_object().expect("fields").clone();
+            op.as_object_mut().expect("op").extend(added);
+            serde_json::from_value(op).expect("wire op")
+        };
+        let before = store.get_screen(&screen_id).expect("screen");
+
+        store
+            .dispatch_screen(&screen_id, set(serde_json::json!({"branch": true})))
+            .expect("the branch");
+        let after = store.get_screen(&screen_id).expect("screen");
+        let viewer = viewer_of(&after, "v1");
+        let branch = Comparison {
+            directory: "/w/app".into(),
+            branch: true,
+            ..Default::default()
+        };
+        assert_eq!(viewer.source, branch.clone().source());
+        assert_eq!(viewer.revision, 2);
+        assert_eq!(viewer.annotations, viewer_of(&before, "v1").annotations);
+        let pane = &after.panes[&PaneId::from("v1")];
+        assert_eq!(pane.title, Some(branch.title()));
+        assert_eq!(pane.cwd.as_deref(), Some("/w/app"));
+        // The same comparison, opened again, is in this pane now.
+        let wire = serde_json::json!({
+            "paneId": "p1", "source": {"kind": "diff", "directory": "/w/app", "branch": true},
+        });
+        store
+            .dispatch_screen(&screen_id, open_viewer(wire))
+            .expect("opened again");
+        let again = store.get_screen(&screen_id).expect("screen");
+        assert_eq!(again.panes.len(), after.panes.len());
+
+        let wait = ReviewWait {
+            id: "wait-0000000000000001".into(),
+            pane_id: PaneId::from("p1"),
+            title: "claude".into(),
+        };
+        store
+            .dispatch(Op::StartReviewWait {
+                screen_id: screen_id.clone(),
+                pane_id: PaneId::from("v1"),
+                wait: wait.clone(),
+                revision: None,
+            })
+            .expect("waiting");
+        let refused = |op: ScreenOp| {
+            let before = serde_json::to_value(store.get_workspace_state()).expect("workspace");
+            let error = store.dispatch_screen(&screen_id, op).expect_err("refused");
+            let after = serde_json::to_value(store.get_workspace_state()).expect("workspace");
+            assert_eq!(after, before);
+            error
+        };
+        let error = refused(set(serde_json::json!({"staged": true})));
+        assert!(matches!(error, MuxError::ReviewWaitBusy(_)), "{error}");
+        store
+            .dispatch(Op::EndReviewWait {
+                pane_id: PaneId::from("v1"),
+                wait_id: wait.id,
+            })
+            .expect("answered");
+
+        for fields in [
+            serde_json::json!({"staged": true, "branch": true}),
+            serde_json::json!({"staged": true, "base": "main"}),
+            serde_json::json!({"branch": true, "base": "--output=x"}),
+            serde_json::json!({"branch": true, "base": "a\u{202e}b"}),
+        ] {
+            let error = refused(set(fields));
+            assert!(matches!(error, MuxError::InvalidDiff), "{error}");
+        }
+        for (pane, expected) in [("p2", "not a viewer pane"), ("gone", "not found")] {
+            let op = serde_json::json!({"type": "set_comparison", "paneId": pane, "staged": true});
+            let error = refused(serde_json::from_value(op).expect("wire op"));
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        let file = serde_json::json!({"paneId": "p2", "newPaneId": "v2", "source": file(PLAN)});
+        store
+            .dispatch_screen(&screen_id, open_viewer(file))
+            .expect("a file");
+        let op = serde_json::json!({"type": "set_comparison", "paneId": "v2", "branch": true});
+        let error = refused(serde_json::from_value(op).expect("wire op"));
+        assert!(matches!(error, MuxError::NotAComparison(_)), "{error}");
+
+        // The pane keeps its directory: another one is another review.
+        let op = set(serde_json::json!({"directory": "/w/other", "branch": true}));
+        store.dispatch_screen(&screen_id, op).expect("the branch");
+        let after = store.get_screen(&screen_id).expect("screen");
+        assert_eq!(viewer_of(&after, "v1").source, branch.source());
     }
 
     /// viewer-panes, Reopening A File (A revised plan, Another title): with

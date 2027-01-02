@@ -6,6 +6,7 @@
 
 use splitty_core::protocol::upload::Exact;
 // Re-export core protocol types used by the other session modules.
+pub use splitty_core::protocol::checkout::{MSG_CHOICES, MSG_SUMMARY};
 pub use splitty_core::protocol::{
     Request, MSG_MUX_OP, MSG_MUX_RESYNC, MSG_MUX_WORKSPACE_RESYNC, MSG_VIEWER_ANCHOR,
     MSG_VIEWER_FILES, MSG_VIEWER_READ, MSG_VIEWER_REVIEW, MSG_VIEWER_REVIEW_ANSWER,

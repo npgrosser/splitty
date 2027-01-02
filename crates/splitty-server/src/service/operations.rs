@@ -863,13 +863,14 @@ pub(crate) struct MuxOpRequest {
 pub(crate) async fn post_mux_op(state: &ServiceState, req: MuxOpRequest) -> Reply {
     let _publication = state.client_state.effect_runner.publication.lock().await;
     if let Some(
-        op @ ("set_scratchpad" | "put_annotations" | "remove_annotations" | "put_replies"
-        | "remove_replies" | "mark_sent" | "apply_template"),
+        op @ ("set_scratchpad" | "set_comparison" | "put_annotations" | "remove_annotations"
+        | "put_replies" | "remove_replies" | "mark_sent" | "apply_template"),
     ) = req.op.get("type").and_then(|t| t.as_str())
     {
-        // Only a window sets a scratchpad (`session-scratchpad`), annotates a
-        // viewer pane, replies as the user or hands entries over
-        // (`viewer-annotations`). Agents reply through `service::review`.
+        // Only a window sets a scratchpad (`session-scratchpad`), changes what a
+        // comparison pane shows, annotates a viewer pane, replies as the user
+        // or hands entries over (`viewer-annotations`). Agents reply through
+        // `service::review`.
         return (
             StatusCode::BAD_REQUEST,
             Payload(json!({"ok": false, "error": format!("{op} is only accepted from a window")})),

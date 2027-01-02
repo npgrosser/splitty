@@ -284,6 +284,27 @@ interface GitComparison {
   directory: string;
   staged?: boolean;
   base?: string | null;
+  /** branch-changes-v1, excludes staged. Compare the working tree with the
+   * commit at which its branch left another one: the branch that `base` names
+   * (local, then of a remote), or without it the nearest main branch. Those are
+   * the one that refs/remotes/origin/HEAD names, local and of origin, else main
+   * and master, else in a linked worktree the branch of the main checkout. On
+   * one of them, without any, and with base "HEAD", compare with the last
+   * commit. New files count with their content. Only operations have it here:
+   * in a record it is beside `diff` (ViewerSource). */
+  branch?: boolean;
+}
+
+/** branch-changes-v1. Where a checkout stands. */
+interface CheckoutStanding {
+  /** The branch that is checked out, if one is. */
+  branch?: string;
+  /** The commit at which it left the branch `name`, with the commits that only
+   * it (`ahead`) and only the other one (`behind`) has since. Absent where the
+   * last commit is what a comparison begins with. */
+  since?: { name: string; commit: string; ahead: number; behind: number };
+  /** Further main branches to compare with, such as origin/main beside main. */
+  others?: string[];
 }
 
 type ViewerSource =
@@ -304,7 +325,12 @@ type ViewerSource =
    * the web page at the address `text`; then `text` stays in snapshots, and
    * `format` is absent. A client that does not know `page` shows the address.
    */
-  | { kind: "text"; title: string; text?: string; format?: "markdown"; page?: true; diff?: GitComparison };
+  | { kind: "text"; title: string; text?: string; format?: "markdown"; page?: true;
+      diff?: Omit<GitComparison, "branch">;
+      /** GitComparison.branch. It is beside `diff` because earlier versions
+       * refuse a record with a field there that they do not know. They ignore
+       * it here and show an ordinary comparison. */
+      branch?: true };
 
 /**
  * A document as `open_viewer` names it: as in the record, but a page is a kind
@@ -1054,7 +1080,7 @@ interface MuxWelcome extends ServerEvent {
    * remove_replies and mark_sent, viewer.review_answer, and the endpoints
    * under /api/viewer; a window offers none of them without it.
    */
-  capabilities?: string[]; // includes "workspace-catalog-v1", "screen-placement-v1", "hub-host-decisions-v1", "ssh-prompts-v1", "hub-auto-forward-v1" and "hub-host-state-v1" (local main connections only), "server-templates-v1", "managed-jobs-v1", "editor-open-v1", "file-offer-v1", "upload-control-v1", "pty-size-v1", "terminal-state-v1", "terminal-input-bytes-v1", "layout-arrange-v1", "tab-select-v1", "tab-placement-v1", "viewer-v1", "viewer-annotations-v1", "program-status-v1", "close-assessment-v1", "notification-notices-v1", "screen-names-v1", "template-names-v1", "scratchpad-versions-v1", "viewer-reviews-v1", "tab-group-transfer-v1" and "port-catalog-v1"; absent on old servers
+  capabilities?: string[]; // includes "workspace-catalog-v1", "screen-placement-v1", "hub-host-decisions-v1", "ssh-prompts-v1", "hub-auto-forward-v1" and "hub-host-state-v1" (local main connections only), "server-templates-v1", "managed-jobs-v1", "editor-open-v1", "file-offer-v1", "upload-control-v1", "pty-size-v1", "terminal-state-v1", "terminal-input-bytes-v1", "layout-arrange-v1", "tab-select-v1", "tab-placement-v1", "viewer-v1", "viewer-annotations-v1", "program-status-v1", "close-assessment-v1", "notification-notices-v1", "screen-names-v1", "template-names-v1", "scratchpad-versions-v1", "viewer-reviews-v1", "branch-changes-v1", "tab-group-transfer-v1" and "port-catalog-v1"; absent on old servers
 }
 
 /** Summary of a screen in the ordered workspace snapshot. */
@@ -1673,6 +1699,24 @@ interface OpenViewerOp {
 }
 
 /**
+ * Compare something else in a comparison pane (servers with
+ * "branch-changes-v1"). `staged`, `base` and `branch` replace those of the
+ * pane as a whole; its directory stays, as another worktree is another review.
+ * The pane keeps its annotations and gets a raised `revision` and the title of
+ * the new comparison. Only a window sends it, over a client connection; POST
+ * /api/mux/op answers 400. Refused, with mux.op_failed naming the pane, for a
+ * pane without a comparison, for a comparison that open_viewer would refuse,
+ * and while a process waits for the review of the pane.
+ */
+interface SetComparisonOp {
+  type: "set_comparison";
+  paneId: string;
+  staged?: boolean;
+  base?: string;
+  branch?: boolean;
+}
+
+/**
  * Add annotations to a viewer pane, numbered from lastAnnotationNumber + 1,
  * or replace those with the same `id` in their place, keeping their number
  * and replies (servers with "viewer-annotations-v1"). Only a window sends it,
@@ -1805,6 +1849,7 @@ type Operation =
   | MoveTabGroupToScreenOp
   | SetScratchpadOp
   | OpenViewerOp
+  | SetComparisonOp
   | PutAnnotationsOp
   | RemoveAnnotationsOp
   | PutRepliesOp
@@ -2900,6 +2945,15 @@ export type FileServerMessage =
 // t-<size>-<16 hex of its SHA-256>). Reading changes no state and reaches no
 // other client. For a comparison the patch is computed on demand and the
 // version is d- followed by the full SHA-256 digest of the result in hex.
+// A patch holds at most 8 MiB, 200,000 lines and 5,000 files. In place of the
+// changes of a file with more than 2 MiB of them, or without room, stands the
+// line "Not shown: " with the reason. New files without content, as in
+// comparisons without `branch`, are lines "Untracked: " with the name. Before
+// the first file there can be these lines (branch-changes-v1): "Branch: " with
+// the name, "Since: " with the other branch and the commit, "Commits: " and
+// "Behind: " with the numbers of CheckoutStanding, an "Other: " for each of its
+// others, and "Unlisted: " with the number of changed files that have no room
+// even for their names.
 // viewer-folders-v1. One scan of at most 2,048 children and 384 KiB of
 // valid names. The listing is a single JSON document in a viewer.chunk,
 // version l- followed by the hex SHA-256 of that JSON. Size is in bytes.
@@ -2916,8 +2970,9 @@ export type ViewerTree = {
   leftOut: number;
   incomplete: boolean;
 };
-// viewer-changes-v1. The working tree against the last commit, staged and
-// unstaged changes together. Each answer is one JSON document in ordinary
+// viewer-changes-v1. The working tree against the last commit, or with `since`
+// (branch-changes-v1) against where its branch began; commits since then,
+// staged and unstaged changes together. Each answer is one JSON document in ordinary
 // chunks. The version of a file's answer is g-<stamp>-<digest>, that of a
 // folder's g-<digest>. While the stamp holds, ifVersion is answered without
 // running Git. Two of these reads run per connection, beside the four others.
@@ -2933,14 +2988,18 @@ export type ViewerFileChange = {
 export type ViewerFolderChanges = {
   entries: { path: string; status: Exclude<ViewerChangeStatus, "unchanged"> }[];
   incomplete: boolean;
-};
+} & CheckoutStanding;
 export type ViewerClientMessage = {
   type: "viewer.read";
   /** viewer-changes-v1, only on a pane of one file or folder. Compare that
    * file, or with browse the folder or child it names. Repeat on each chunk.
    * documentVersion is the file version the reader shows; another one fails
    * with changed. No picture > 0, media, rangeBytes or htmlAssets. */
-  changes?: { documentVersion?: string };
+  changes?: {
+    documentVersion?: string;
+    /** branch-changes-v1. `base` as in a GitComparison with `branch`. */
+    since?: { base?: string };
+  };
   /** viewer-folders-v1, only on a pane naming one directory. List this
    * absolute directory or preview one plain child as a regular file up to
    * 8 MiB without rangeBytes. Repeat on each chunk. No picture > 0
@@ -3036,11 +3095,30 @@ export type ViewerServerMessage =
   | {
       type: "viewer.failed";
       requestId: string;
-      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large" | "exists" | "read_only" | "no_space" | "other_disk";
+      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "no_common_commit" | "exists" | "read_only" | "no_space" | "other_disk";
       error: string;
     };
 // Transient, connection-bound, no generic event ID. A malformed read is
 // answered `invalid` with its requestId when that is a string that fits, else "".
+// Services without branch-changes-v1 fail with diff_too_large where a file of a
+// comparison is too large.
+
+// branch-changes-v1. Questions about the checkout around a directory, which
+// need no pane. Two run per connection, beside its reads; `busy` beyond. The
+// numbers are those that a comparison with `branch` shows, including what it
+// leaves out. Of the branches, local ones by their names and others with their
+// remote, at most 200 come, the most recent commit first, and of the worktrees
+// as many. Names that a window could not show safely are left out.
+export type CheckoutClientMessage =
+  | { type: "git.summary"; requestId: string; directory: string; base?: string }
+  | { type: "git.choices"; requestId: string; directory: string };
+export type CheckoutServerMessage =
+  | ({ type: "git.summarized"; requestId: string; files: number; added: number; removed: number } & CheckoutStanding)
+  | { type: "git.listed"; requestId: string; branches: string[];
+      /** Those of the repository apart from the one asked about. */
+      worktrees: { path: string; branch?: string }[] }
+  /** With a code of viewer.failed. */
+  | { type: "git.failed"; requestId: string; code: string; error: string };
 
 // The anchors and the review of a viewer pane's annotations ("viewer-reviews-v1"
 // in mux.welcome; `mux-protocol`, Review Texts And Anchors). Sent over the

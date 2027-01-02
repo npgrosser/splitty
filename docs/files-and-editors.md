@@ -217,13 +217,17 @@ one of these commands.
 
 | Command | Comparison |
 | --- | --- |
+| `splitty diff --branch` | Everything since this branch left the main branch |
+| `splitty diff --branch develop` | Everything since it left `develop` |
 | `splitty diff` | Unstaged changes |
 | `splitty diff --staged` | Staged changes against HEAD |
 | `splitty diff HEAD~1` | Working tree against a commit |
 
 Add `--split` to place the viewer beside the terminal. **Refresh** reads Git again.
-Working tree comparisons include untracked names. The viewer reads up to 8 MiB of
-patch output, with a 2 MiB limit per file. Git must be installed on the terminal's machine.
+With `--branch` new files come with their content, otherwise only with their names. A
+file with more than 2 MiB of changes is named without them, and so are files that
+no longer fit into the 8 MiB and 200,000 lines of a comparison. Git must be installed on
+the terminal's machine.
 The viewer compares a private copy of the index (up to 64 MiB). It shows changes to
 submodule commits and skips edits inside submodules. Repository ignore files and
 `.git/info/exclude` apply. Global excludes, configured filters and config includes are skipped.

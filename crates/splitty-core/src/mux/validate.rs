@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use super::diff::Comparison;
 use super::ops::{Arrangement, ScreenOp, ViewerPlacement};
 use super::page::page_address_is_valid;
 use super::state::{
@@ -118,6 +119,12 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
                 cwd.as_deref(),
             )
         }
+        ScreenOp::SetComparison {
+            pane_id,
+            staged,
+            base,
+            branch,
+        } => other_comparison(state, pane_id, *staged, base.clone(), *branch).map(|_| ()),
         ScreenOp::PutAnnotations {
             pane_id,
             annotations,
@@ -274,6 +281,38 @@ fn held_viewer<'a>(state: &'a ScreenState, pane_id: &PaneId) -> Result<&'a Viewe
         Some(viewer) if pane.role == Some(PaneRole::Viewer) => Ok(viewer),
         _ => Err(MuxError::NotAViewerPane(pane_id.clone())),
     }
+}
+
+/// What the comparison pane `pane_id` compares after `set_comparison`.
+pub(super) fn other_comparison(
+    state: &ScreenState,
+    pane_id: &PaneId,
+    staged: bool,
+    base: Option<String>,
+    branch: bool,
+) -> Result<Comparison, MuxError> {
+    let viewer = held_viewer(state, pane_id)?;
+    let ViewerSource::Text {
+        diff: Some(shown), ..
+    } = &viewer.source
+    else {
+        return Err(MuxError::NotAComparison(pane_id.clone()));
+    };
+    // The user's answer would judge changes that the waiting process never
+    // showed, as with a text that is replaced.
+    if viewer.review_wait.is_some() {
+        return Err(MuxError::ReviewWaitBusy(pane_id.clone()));
+    }
+    let other = Comparison {
+        directory: shown.directory.clone(),
+        staged,
+        base,
+        branch,
+    };
+    other
+        .is_valid()
+        .then_some(other)
+        .ok_or(MuxError::InvalidDiff)
 }
 
 /// The annotations of the viewer pane `pane_id`.

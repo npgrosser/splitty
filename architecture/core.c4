@@ -64,7 +64,7 @@ model {
     // The mux: pure model, and the effect runner at its edge
 
     mux = component 'mux' {
-      description 'Validate comparison records, parse unified patches and scope review quotes to one file and side. The workspace model: state, atomic relative Screen placement against current ordered membership without changing legacy replacement order, exact tab placement with stable layout identities and server-current proportions, shared finite/positive float bounds, sibling-preserving removal across tiled and floating trees, ops, validation, the pure reducer (state, op) -> (state, effects), the grid projection, shared session-free template projection and the store. Managed-job launch, ownership, result and never-respawn records live with the layout. Trusted session metadata updates and omitted screen naming remain pure. The source anchoring of viewer annotations by quote and the Markdown review of a viewer pane are pure functions of its record and document text. No I/O.'
+      description 'Validate comparison records and what they begin with, write and read the heading of a comparison, parse unified patches and scope review quotes to one file and side. The workspace model: state, atomic relative Screen placement against current ordered membership without changing legacy replacement order, exact tab placement with stable layout identities and server-current proportions, shared finite/positive float bounds, sibling-preserving removal across tiled and floating trees, ops, validation, the pure reducer (state, op) -> (state, effects), the grid projection, shared session-free template projection and the store. Managed-job launch, ownership, result and never-respawn records live with the layout. Trusted session metadata updates and omitted screen naming remain pure. The source anchoring of viewer annotations by quote and the Markdown review of a viewer pane are pure functions of its record and document text. No I/O.'
       metadata {
         module 'splitty_core::mux'
         spec 'workspace-model'
@@ -90,7 +90,7 @@ model {
     }
 
     protocol = component 'protocol' {
-      description 'Define validated viewer folder targets, entries and listing limits, all that is below a folder, what a window asks to be done with entries, a rename that replaces nothing, and the statuses and relative paths of changes since the last commit. The session protocol (create, attach, text and charged byte-preserving input, output, resize, negotiated terminal-state-v1 resync and snapshot framing, close, image and chunked file uploads with destination selection and cancellation, activity, idle, hide, size) with its dispatcher, the message types of both protocols including the screen-placement-v1 welcome capability, the notification engine, the notice that classifies each notification event for the windows (notification-notices-v1) and weak typed-event fanout to individually bounded senders, the stores of pasted images and uploaded files (owner-only files in the cache directory), and the arbiter of the PTY size of sessions several connections show (sizing: reports, activity, the size policy, an idle tick).'
+      description 'Define validated viewer folder targets, entries and listing limits, all that is below a folder, what a window asks to be done with entries, a rename that replaces nothing, the statuses and relative paths of changes since the last commit or the start of a branch, and the questions about a checkout with their answers. The session protocol (create, attach, text and charged byte-preserving input, output, resize, negotiated terminal-state-v1 resync and snapshot framing, close, image and chunked file uploads with destination selection and cancellation, activity, idle, hide, size) with its dispatcher, the message types of both protocols including the screen-placement-v1 welcome capability, the notification engine, the notice that classifies each notification event for the windows (notification-notices-v1) and weak typed-event fanout to individually bounded senders, the stores of pasted images and uploaded files (owner-only files in the cache directory), and the arbiter of the PTY size of sessions several connections show (sizing: reports, activity, the size policy, an idle tick).'
       metadata {
         module 'splitty_core::protocol'
         spec 'terminal-sessions'
@@ -134,7 +134,7 @@ model {
     protocol -> splitty.transport.queue 'Sender delivery context spans every attachment'
     protocol -> splitty.transport.budget 'Keep replay snapshots and image/upload decode workers charged until consumption'
     effect_runner -> splitty.transport.queue 'SessionHandle test double uses the bounded subscription contract'
-    protocol -> mux 'ScreenInfo, ScreenState'
+    protocol -> mux 'ScreenInfo, ScreenState; where a checkout stands'
     protocol -> template 'Template in the mux.template_extracted answer'
     protocol -> pty 'Backend, SessionHandle, Session, OSC events, ListeningPort, ProgramStatus; pty::testing in tests'
     daemon -> config 'config_dir, owner-only files'

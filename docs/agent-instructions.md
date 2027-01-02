@@ -64,7 +64,7 @@ Start only once I have approved it.
 **Look at the changes.**
 
 ```markdown
-When you are done, open the changes with `splitty diff`.
+When you are done, open the changes of your branch with `splitty diff --branch`.
 ```
 
 ## As a skill

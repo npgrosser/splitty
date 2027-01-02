@@ -143,10 +143,9 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   The attach router now strips historical terminal report requests before rendering, across frame
   boundaries. Output after `attached` remains live, including while the view is still being wired.
   Both renderers use this path; existing host daemons need no update.
-- Comparisons with the last commit fail in a repository with a split index (`core.splitIndex`): the private copy of
-  the index (`client_session/viewer/git.rs`) lacks the `sharedindex.*` file it refers to, and Git ends with an error,
-  which the window shows. Found in review on 2027-01-01. To check: `git update-index --split-index`, then open a file's
-  changes. Copy the shared file as well, or refuse with a reason.
+- **Fixed in `compare-with-branch`: comparisons failed in a repository with a split index**
+  (`core.splitIndex`). The private copy of the index lacked the `sharedindex.*` file it refers to. Git's
+  private directory now gets a copy of that file, not a link: Git renews its time when it reads the index.
 
 ### workspace-model
 

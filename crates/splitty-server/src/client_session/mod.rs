@@ -5,6 +5,7 @@
 //! broadcasting of commands and screen-specific nudges to connected clients.
 //!
 //! Sub-modules:
+//! - `checkout` — `git.summary` and `git.choices`, questions about a checkout.
 //! - [`codec`] — binary and JSON wire format encoding/decoding.
 //! - [`devices`] — who uses the Screens of a desktop app from elsewhere.
 //! - [`editor`] and [`files`] — editor requests and file offers from pane
@@ -20,6 +21,7 @@
 //! - [`viewer`] — `viewer.read`, the documents of viewer panes, and
 //!   `viewer.anchor` / `viewer.review`, their annotations' anchors and review.
 
+mod checkout;
 pub mod codec;
 pub mod devices;
 pub mod editor;

@@ -109,6 +109,14 @@ pub enum MessageType {
     #[serde(rename = "viewer.review_answered")]
     ViewerReviewAnswered,
 
+    // -- Answers about a checkout (`super::checkout::Answer`) ---------------
+    #[serde(rename = "git.summarized")]
+    GitSummarized,
+    #[serde(rename = "git.listed")]
+    GitListed,
+    #[serde(rename = "git.failed")]
+    GitFailed,
+
     // -- A hub's messages before a host's relay -----------------------------
     #[serde(rename = "remote.progress")]
     RemoteProgress,
@@ -146,6 +154,7 @@ impl MessageType {
 
 #[cfg(test)]
 mod tests {
+    use super::super::checkout::{Answer, Choices, Summary};
     use super::super::session::{FileClosedReason, SessionMessage};
     use super::super::ServerEvent;
     use super::*;
@@ -157,6 +166,10 @@ mod tests {
 
     fn session(message: SessionMessage) -> Value {
         serde_json::to_value(message).unwrap()
+    }
+
+    fn checkout(answer: Answer) -> Value {
+        serde_json::to_value(answer).unwrap()
     }
 
     /// A message of `kind` as its sender builds it; every type has one.
@@ -250,6 +263,19 @@ mod tests {
                 "error":"x"}),
             ViewerReviewAnswered => json!({"type":"viewer.review_answered","paneId":"v1",
                 "waitId":"w","accepted":true}),
+            GitSummarized => checkout(Answer::Summary {
+                request_id: "r1".into(),
+                summary: Summary::default(),
+            }),
+            GitListed => checkout(Answer::Choices {
+                request_id: "r1".into(),
+                choices: Choices::default(),
+            }),
+            GitFailed => checkout(Answer::Failed {
+                request_id: "r1".into(),
+                code: "busy".into(),
+                error: "x".into(),
+            }),
             RemoteProgress => json!({"type":"remote.progress","step":"connect","message":"x"}),
             RemoteReady => json!({"type":"remote.ready","target":"vm1"}),
             RemoteError => json!({"type":"remote.error","code":"auth","message":"x",
@@ -309,6 +335,9 @@ mod tests {
             ViewerReviewed,
             ViewerFailed,
             ViewerReviewAnswered,
+            GitSummarized,
+            GitListed,
+            GitFailed,
             RemoteProgress,
             RemoteReady,
             RemoteError,

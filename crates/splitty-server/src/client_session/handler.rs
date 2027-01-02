@@ -77,6 +77,7 @@ pub(super) async fn run(
     // `viewer.read`, `viewer.anchor` and `viewer.review`, answered off this
     // loop (`viewer-panes`, `mux-protocol`).
     let viewer_reads = super::viewer::Reads::new(client_state.mux_store.clone(), sender.clone());
+    let checkouts = super::checkout::Questions::new(sender.clone());
 
     // Every foreign event uses the pending notification queue, including
     // broadcasts racing registration. Welcome reaches the main output first.
@@ -196,6 +197,7 @@ pub(super) async fn run(
                                 Some(codec::MSG_VIEWER_FILES) => { viewer_reads.arrange(&value); continue; }
                                 Some(codec::MSG_VIEWER_ANCHOR) => { viewer_reads.anchor(&value); continue; }
                                 Some(codec::MSG_VIEWER_REVIEW) => { viewer_reads.review(&value); continue; }
+                                Some(codec::MSG_SUMMARY | codec::MSG_CHOICES) => { checkouts.ask(&value); continue; }
                                 _ => {}
                             }
                             if value["type"]=="mux.op" {

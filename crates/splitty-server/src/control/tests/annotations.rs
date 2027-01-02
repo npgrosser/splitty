@@ -128,6 +128,7 @@ async fn the_control_api_neither_shows_nor_changes_annotations() {
                 "ids": ["rep-00000000000000ff"],
             }),
             json!({"type": "mark_sent", "paneId": "v1", "entries": [{"id": ANNOTATION}]}),
+            json!({"type": "set_comparison", "paneId": "v1", "branch": true}),
         ] {
             let kind = op["type"].clone();
             let body = json!({"screenId": "s1", "op": op});

@@ -105,7 +105,8 @@ none yet.
   the terminal. Use **Trust…** for local images and, on Windows and macOS,
   scripts, stylesheets and fonts. Network access stays blocked.
 - **Diffs.** Open a `.diff` or `.patch` file the same way. Choose **Review Changes**
-  in a terminal or run `splitty diff` to see its Git changes.
+  in a terminal, or run `splitty diff --branch`, to see everything that its branch has
+  changed, whether or not it is committed.
 - **Files in a chat.** Click the name of a file in an agent's answer to see the
   file in a pane, as with `splitty open`.
 - **Web pages.** `splitty open http://localhost:5173` shows a development server's

@@ -377,6 +377,8 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "viewer.anchor",
     "viewer.review",
     "viewer.review_answer",
+    "git.summary",
+    "git.choices",
     "hub.catalog.observe",
     "ports.save",
     "ports.remove",

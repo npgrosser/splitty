@@ -1,54 +1,25 @@
 //! Unified patches. Names in a patch are display text, never filesystem inputs.
 //! Both the window and the service count lines of the normalized source.
 use super::{
-    review_safe_text, viewer_path_is_valid, Anchorer, AnnotationTarget, Passage, ViewerAnnotation,
-    ViewerSource, ANNOTATION_LINE_LIMIT, VIEWER_PATH_LIMIT,
+    review_safe_text, Anchorer, AnnotationTarget, Passage, ViewerAnnotation, ViewerSource,
+    ANNOTATION_LINE_LIMIT, VIEWER_PATH_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Comparison {
-    pub directory: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub staged: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
-}
+mod comparison;
+pub(super) use comparison::record;
+pub use comparison::{
+    branch_name_is_valid, commit_id_is_valid, Comparison, Heading, Since, Standing, LAST_COMMIT,
+};
 
-impl Comparison {
-    pub fn is_valid(&self) -> bool {
-        viewer_path_is_valid(&self.directory)
-            && self.base.as_deref().is_none_or(|base| {
-                !self.staged
-                    && !base.is_empty()
-                    && base.len() <= 128
-                    && !base.starts_with(['-', '/'])
-                    && !base.contains("..")
-                    && base
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_./~^".contains(&c))
-            })
-    }
+/// The most lines and files of a patch that is read. What makes a patch keeps to
+/// them, or nobody sees any of it.
+pub const MAX_LINES: usize = 200_000;
+pub const MAX_FILES: usize = 5000;
 
-    pub fn title(&self) -> String {
-        match &self.base {
-            Some(base) => format!("Changes since {base}"),
-            None if self.staged => "Staged changes".into(),
-            None => "Unstaged changes".into(),
-        }
-    }
-
-    pub(super) fn source(self) -> ViewerSource {
-        ViewerSource::Text {
-            title: self.title(),
-            text: String::new(),
-            page: false,
-            format: None,
-            diff: Some(self),
-        }
-    }
-}
+/// In the header of a file, begins the line that stands for changes which a
+/// comparison leaves out. The reason follows.
+pub const LEFT_OUT: &str = "Not shown: ";
 
 impl ViewerSource {
     pub fn is_diff(&self) -> bool {
@@ -124,6 +95,8 @@ pub struct File {
     pub rows: Vec<Numbers>,
     pub added: usize,
     pub removed: usize,
+    /// Its changes are left out: it has no more than its header.
+    pub left_out: bool,
 }
 
 impl File {
@@ -201,8 +174,6 @@ impl Patch {
     /// Count both sides of each hunk before interpreting another header.
     /// In particular lines starting with --- or +++ can themselves be edits.
     pub fn parse(text: &str) -> Option<Self> {
-        const MAX_LINES: usize = 200_000;
-        const MAX_FILES: usize = 5000;
         let lines: Vec<_> = text.lines().take(MAX_LINES + 1).collect();
         if lines.len() > MAX_LINES {
             return None;
@@ -238,6 +209,7 @@ impl Patch {
                     rows: Vec::new(),
                     added: 0,
                     removed: 0,
+                    left_out: false,
                 });
             }
             let Some(file) = files.last_mut() else {
@@ -266,6 +238,7 @@ impl Patch {
             {
                 file.new = name(path)?;
             }
+            file.left_out |= line.starts_with(LEFT_OUT);
             file.rows.push(Numbers::default());
             i += 1;
             if !line.starts_with("@@") {
@@ -522,8 +495,8 @@ mod tests {
         for base in ["--help", "HEAD:secret", "a..b", "a b", ""] {
             assert!(!Comparison {
                 directory: "/w".into(),
-                staged: false,
-                base: Some(base.into())
+                base: Some(base.into()),
+                ..Default::default()
             }
             .is_valid());
         }

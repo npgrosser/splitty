@@ -895,3 +895,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2027-01-02, transfer-files-in-explorer TFE-2 (provisional, tbd). A download goes to the download folder without a dialog. The alternative is to ask for the place each time.
 - 2027-01-02, transfer-files-in-explorer TFE-3 (provisional, tbd). A drop on a host's explorer uploads at once below 500 files and 500 MiB. The alternative is to ask each time, as for a drop onto a host's terminal, where neither the place nor the name is in view.
 - 2027-01-02, transfer-files-in-explorer TFE-4 (provisional, tbd). One decision covers all files of an upload that are there already. The alternative is a question for each.
+
+- **[Reviewing a whole branch](changes/compare-with-branch/design.md) CWB-1 to CWB-4** (2027-01-02, provisional, tbd)
+  - **CWB-1** Review Changes begins where the branch left the main one, and at the last commit on the main branch itself. `splitty diff` without an option keeps the unstaged changes, as Git does. Alternative: the unstaged changes everywhere, which are empty once an agent has committed.
+  - **CWB-2** Of the local main branch and that of `origin` the nearer one is where a branch began. Alternative: always the one of `origin`, which shows local commits of others where nobody pushes.
+  - **CWB-3** The marks of the explorer begin at the last commit, also on a branch, until the user chooses otherwise. Alternative: where the branch began, which marks whatever it has ever touched.
+  - **CWB-4** The ticks of seen files stay in the window's memory. Alternative: in the record of the pane, for all windows and after a restart.

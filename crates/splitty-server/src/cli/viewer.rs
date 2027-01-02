@@ -138,11 +138,13 @@ pub fn prepare_page(
     request(address, source, screen, pane, split)
 }
 
-/// As for files, the service reads only when a window asks.
+/// As for files, the service reads only when a window asks. With `branch` the
+/// base names a branch, and without one the service finds it.
 pub fn prepare_diff(
     directory: &Path,
     base: Option<String>,
     staged: bool,
+    branch: bool,
     screen: &str,
     pane: &str,
     split: bool,
@@ -155,15 +157,19 @@ pub fn prepare_diff(
         directory,
         base,
         staged,
+        branch,
     };
     if !diff.is_valid() {
         return Err(CliError::Usage(
-            "Expected a working directory and either --staged or a Git commit such as HEAD~1"
+            "Expected a working directory and either --staged, --branch with the name of a branch, or a Git commit such as HEAD~1"
                 .into(),
         ));
     }
-    let source =
+    let mut source =
         json!({"kind":"diff","directory":diff.directory,"base":diff.base,"staged":diff.staged});
+    if branch {
+        source["branch"] = json!(true);
+    }
     request(diff.title(), source, screen, pane, split)
 }
 
@@ -219,6 +225,12 @@ pub async fn submit(server: &ServerInfo, request: &Request) -> Result<(), CliErr
             CliError::Api(400, message) if message.contains("unknown variant `diff`") => {
                 CliError::Failed("Update this Splitty server to show Git changes".into())
             }
+            CliError::Api(400, message) if message.contains("unknown field `branch`") => {
+                CliError::Failed(
+                    "This Splitty server cannot compare a branch with where it began. Update it, or name a commit: splitty diff <commit>"
+                        .into(),
+                )
+            }
             CliError::Api(400, message) if message.contains("unknown variant `page`") => {
                 CliError::Failed(
                     "This Splitty server cannot show web pages in panes. Update it, or open the page in the browser."
@@ -250,29 +262,30 @@ mod tests {
 
     #[test]
     fn diff_uses_file_placement_and_a_validated_comparison() {
-        let staged = prepare_diff(Path::new("/work"), None, true, "s", "p", true).unwrap();
+        let prepare = |base: Option<&str>, staged, branch| {
+            let base = base.map(str::to_owned);
+            prepare_diff(Path::new("/work"), base, staged, branch, "s", "p", staged)
+        };
+        let staged = prepare(None, true, false).unwrap();
         assert_eq!(staged.op["placement"], "right");
         assert_eq!(staged.op["source"]["staged"], true);
-        let base = prepare_diff(
-            Path::new("/work"),
-            Some("HEAD~1".into()),
-            false,
-            "s",
-            "p",
-            false,
-        )
-        .unwrap();
+        let base = prepare(Some("HEAD~1"), false, false).unwrap();
         assert_eq!(base.op["source"]["base"], "HEAD~1");
         assert_eq!(base.op["placement"], "tab");
-        assert!(prepare_diff(
-            Path::new("/work"),
-            Some("--help".into()),
-            false,
-            "s",
-            "p",
-            false
-        )
-        .is_err());
+        // Servers without the field refuse it, so others are not asked for it.
+        assert!(base.op["source"].get("branch").is_none());
+        assert!(prepare(Some("--help"), false, false).is_err());
+
+        let branch = prepare(None, false, true).unwrap();
+        assert_eq!(branch.path, "Branch changes (work)");
+        assert_eq!(
+            branch.op["source"],
+            json!({"kind": "diff", "directory": "/work", "base": null, "staged": false,
+                "branch": true})
+        );
+        let named = prepare(Some("fix/#1"), false, true).unwrap();
+        assert_eq!(named.op["source"]["base"], "fix/#1");
+        assert!(prepare(Some("--exec=x"), false, true).is_err());
     }
 
     /// cli, Open A Page In A Pane: every name of this machine becomes one, and

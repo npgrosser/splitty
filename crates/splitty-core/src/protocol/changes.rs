@@ -1,7 +1,9 @@
-//! What differs from the last commit: one file as a patch, or the changed
-//! files below a folder. Paths are relative and use the service's syntax; a
-//! client only joins them after checking every component.
+//! What differs from the last commit, or from where the branch left another
+//! one: one file as a patch, or the changed files below a folder. Paths are
+//! relative and use the service's syntax; a client only joins them after
+//! checking every component.
 use super::folders::{child, Browse, Entry, Kind, MAX_NAMES};
+use crate::mux::diff::{branch_name_is_valid, Standing};
 use crate::mux::viewer_path_is_valid;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -17,17 +19,36 @@ pub struct Request {
     /// version or fails with `changed`. A deleted file has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_version: Option<String>,
+    /// Begin where the branch left another one, not at the last commit. Behind
+    /// `branch-changes-v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Fork>,
 }
 
-/// A file in the working tree against the last commit. Staged and unstaged
-/// changes count alike.
+/// Where the branch left the one that `base` names, or without it the nearest
+/// main branch, as in a comparison with `branch`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct Fork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+impl Fork {
+    pub fn is_valid(&self) -> bool {
+        self.base.as_deref().is_none_or(branch_name_is_valid)
+    }
+}
+
+/// A file in the working tree against the commit that the changes begin with.
+/// Commits since then, staged and unstaged changes count alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
-    /// As committed, or ignored by the repository.
+    /// As in that commit, or ignored by the repository.
     Unchanged,
     Modified,
-    /// Not in the last commit, whether or not it is staged.
+    /// Not in that commit, whether or not it is staged.
     New,
     Deleted,
     /// A merge has left it with conflicts.
@@ -54,6 +75,10 @@ pub struct Changed {
 pub struct FolderChanges {
     pub entries: Vec<Changed>,
     pub incomplete: bool,
+    /// What these entries compare with. `since` is absent where that is the last
+    /// commit.
+    #[serde(flatten)]
+    pub standing: Standing,
 }
 
 /// How an entry of a folder is marked.
@@ -87,7 +112,8 @@ pub fn locate(directory: &str, path: &str) -> Option<Browse> {
 impl FolderChanges {
     pub fn valid_for(&self, directory: &str) -> bool {
         let mut paths = HashSet::new();
-        self.entries.len() <= MAX_CHANGES
+        self.standing.is_valid()
+            && self.entries.len() <= MAX_CHANGES
             && self.entries.iter().map(|e| e.path.len()).sum::<usize>() <= MAX_NAMES
             && viewer_path_is_valid(directory)
             && self.entries.iter().all(|entry| {
@@ -150,7 +176,7 @@ mod tests {
                     status: *status,
                 })
                 .collect(),
-            incomplete: false,
+            ..Default::default()
         }
     }
 
@@ -202,5 +228,37 @@ mod tests {
         );
         assert!(!changes(&[("a", Status::New), ("a", Status::New)]).valid_for("/repo"));
         assert!(!changes(&[("a", Status::Unchanged)]).valid_for("/repo"));
+    }
+
+    /// viewer-panes, Changes Since The Last Commit: what an earlier version
+    /// answers and what it can read.
+    #[test]
+    fn answers_say_what_they_compare_with_beside_the_entries() {
+        let mut list = changes(&[("a", Status::Modified)]);
+        let plain = serde_json::json!({"entries": [{"path": "a", "status": "modified"}],
+            "incomplete": false});
+        assert_eq!(serde_json::to_value(&list).unwrap(), plain);
+        assert_eq!(
+            serde_json::from_value::<FolderChanges>(plain).unwrap(),
+            list
+        );
+        list.standing.branch = Some("fix/login".into());
+        assert!(list.valid_for("/repo"));
+        assert_eq!(serde_json::to_value(&list).unwrap()["branch"], "fix/login");
+        list.standing.branch = Some("fix\u{202e}".into());
+        assert!(!list.valid_for("/repo"));
+
+        let request = Request {
+            since: Some(Fork::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"since": {}})
+        );
+        assert_eq!(
+            serde_json::to_value(Request::default()).unwrap(),
+            serde_json::json!({})
+        );
     }
 }

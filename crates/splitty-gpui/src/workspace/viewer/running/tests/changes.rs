@@ -276,6 +276,7 @@ fn list(entries: &[(&str, Status)]) -> Result<ChangesData, &'static str> {
                 })
                 .collect(),
             incomplete: false,
+            ..Default::default()
         }
         .into(),
     ))
