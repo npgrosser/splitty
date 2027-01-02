@@ -794,6 +794,11 @@ Hardening candidates, not open holes.
   there. Possible fix: keep the tests with a service off Windows, add `tempfile`, and run `cargo test -p
   splitty-client-core --lib` in the job `native-windows`.
 
+- **A new tab or split from an explorer starts where that was opened** (2027-01-02, `explorer-commands`). The service
+  knows only the path that the explorer was opened with. In one that shows `docs` by now, *New Tab* and the splits start
+  the shell in the folder above. *Open in terminal* takes the folder that is shown, and `TabInFolder` and
+  `SplitInFolder` could do the same for these commands.
+
 - **Files copied in a file manager cannot be pasted under X11** (2027-01-02, `transfer-files-in-explorer`). The
   clipboard of `vendor/gpui_platform_linux` reads `text/uri-list` under Wayland only, so the explorer and a terminal
   get the names as text. A drop and the dialog work. Possible fix: read the list in `x11/clipboard.rs` as well, with
