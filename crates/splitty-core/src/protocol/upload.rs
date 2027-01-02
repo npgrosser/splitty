@@ -397,16 +397,19 @@ impl Upload {
     }
 }
 
-/// A handle of a folder, whatever name it gets. On Linux the folder does not
-/// have to be readable for that.
+/// A handle of a folder, whatever name it gets. The folder does not have to be
+/// readable for that.
 #[cfg(unix)]
 fn hold(folder: &Path) -> Option<fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
+    let open = |flags| {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).custom_flags(flags).open(folder).ok()
+    };
     #[cfg(target_os = "linux")]
-    options.custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
-    options.open(folder).ok()
+    return open(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
+    #[cfg(not(target_os = "linux"))]
+    return open(nix::libc::O_DIRECTORY).or_else(|| open(nix::libc::O_SEARCH));
 }
 
 impl Drop for Upload {

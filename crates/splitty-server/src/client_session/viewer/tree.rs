@@ -43,6 +43,22 @@ pub(super) fn read(
     })
 }
 
+/// What a transfer takes of this kind.
+fn kind(of: fs::FileType) -> Option<Kind> {
+    match of {
+        of if of.is_dir() => Some(Kind::Folder),
+        of if of.is_file() => Some(Kind::File),
+        _ => None,
+    }
+}
+
+/// An entry as it is now, without following a link. It can have become something
+/// else since its folder was read.
+fn described(item: &fs::DirEntry) -> Option<(Kind, fs::Metadata)> {
+    let meta = item.metadata().ok()?;
+    Some((kind(meta.file_type())?, meta))
+}
+
 fn walk(root: &str, until: Instant, most: usize) -> Result<Tree, Code> {
     let mut tree = Tree::default();
     let mut room = MAX_PATHS;
@@ -68,19 +84,15 @@ fn walk(root: &str, until: Instant, most: usize) -> Result<Tree, Code> {
                 }
                 let name = name.filter(|name| child(&path, name).is_some());
                 // Without following a link.
-                let kind = item.file_type().ok().and_then(|kind| match kind {
-                    kind if kind.is_dir() => Some(Kind::Folder),
-                    kind if kind.is_file() => Some(Kind::File),
-                    _ => None,
-                });
-                let Some((name, kind)) = name.zip(kind) else {
+                let is_taken = item.file_type().is_ok_and(|it| kind(it).is_some());
+                let Some(name) = name.filter(|_| is_taken) else {
                     left_out += 1;
                     continue;
                 };
                 if items.len() == left {
                     return Ok(None);
                 }
-                items.push((name, kind, item));
+                items.push((name, item));
             }
             Ok(Some((items, left_out)))
         });
@@ -107,12 +119,12 @@ fn walk(root: &str, until: Instant, most: usize) -> Result<Tree, Code> {
         tree.left_out += left_out;
         items.sort_by(|(one, ..), (other, ..)| one.cmp(other));
         let mut folders = Vec::new();
-        for (name, kind, item) in items {
+        for (name, item) in items {
             if Instant::now() > until {
                 tree.incomplete = true;
                 return Ok(tree);
             }
-            let Ok(meta) = item.metadata() else {
+            let Some((kind, meta)) = described(&item) else {
                 tree.left_out += 1;
                 continue;
             };
@@ -208,5 +220,22 @@ mod tests {
         assert_eq!(walk("/nowhere/at/all", soon(), 8), Err(Code::NotFound));
         let file = at("z");
         assert_eq!(walk(file.to_str().unwrap(), soon(), 8), Err(Code::NotAFile));
+    }
+
+    #[test]
+    fn an_entry_is_what_it_has_become_since_its_folder_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, "x").unwrap();
+        let item = fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap();
+        let kind = || described(&item).map(|(kind, _)| kind);
+        assert_eq!(kind(), Some(Kind::File));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(kind(), Some(Kind::Folder));
+        fs::remove_dir(&path).unwrap();
+        assert_eq!(kind(), None);
+        symlink("/", &path).unwrap();
+        assert_eq!(kind(), None);
     }
 }
