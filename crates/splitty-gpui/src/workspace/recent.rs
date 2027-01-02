@@ -112,6 +112,8 @@ pub(super) struct Recents {
     files: Vec<String>,
     file: Option<String>,
     machine: Option<Machine>,
+    /// What is chosen, since rows above it can go.
+    chosen: Option<GoesTo>,
     /// Takes the keys that the field and the window use otherwise.
     _keys: Subscription,
 }
@@ -156,6 +158,15 @@ enum GoesTo {
         machine: Machine,
         path: String,
     },
+}
+
+impl GoesTo {
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tab { pane, .. }, Self::Tab { pane: other, .. }) => pane == other,
+            (one, other) => one == other,
+        }
+    }
 }
 
 impl Row {
@@ -237,9 +248,13 @@ impl Workspace {
         self.machine_of(self.model.as_ref()?.shown_key()?.source_id())
     }
 
+    /// None for a host that has gone meanwhile.
     fn machine_of(&self, source: SourceId) -> Option<Machine> {
-        let host = self.model.as_ref()?.ssh_target(source);
-        Some(host.map_or(Machine::ThisComputer, |host| Machine::Host(host.to_owned())))
+        let model = self.model.as_ref()?;
+        match model.is_on_this_computer(source) {
+            true => Some(Machine::ThisComputer),
+            false => Some(Machine::Host(model.ssh_target(source)?.to_owned())),
+        }
     }
 
     /// Files have got other paths. `now` has the one of each that has.
@@ -346,6 +361,7 @@ impl Workspace {
             files,
             file,
             machine,
+            chosen: None,
             _keys: keys,
         }
     }
@@ -390,7 +406,7 @@ impl Workspace {
         match self.key_command(key, window, cx) {
             Some(KeyCommand::RecentTabs) => Some(List::Tabs),
             Some(KeyCommand::RecentFiles) => Some(List::Files),
-            None if asks_for_files(key) => Some(List::Files).filter(|it| *it == recents.list),
+            None if asks_for_files(key) => Some(List::Files),
             _ => None,
         }
     }
@@ -481,6 +497,21 @@ impl Workspace {
             (List::Files, None) => Vec::new(),
         };
         matching(rows, &input.read(cx).value())
+    }
+
+    /// The row at `index` is chosen.
+    pub(super) fn mark_recent(&mut self, index: usize, cx: &App) {
+        let chosen = self.recent_rows(cx).into_iter().nth(index);
+        if let Some(PaletteList::Recent(recents)) = self.palette_list() {
+            recents.chosen = chosen.map(|row| row.goes_to);
+        }
+    }
+
+    /// Where the chosen row is now. Once it has gone its neighbour is chosen.
+    pub(super) fn recent_at(&self, rows: &[Row], index: usize) -> usize {
+        let chosen = self.open_recents().and_then(|(it, _)| it.chosen.as_ref());
+        let at = chosen.and_then(|chosen| rows.iter().position(|row| row.goes_to.is(chosen)));
+        at.unwrap_or(index).min(rows.len().saturating_sub(1))
     }
 
     /// The row to begin with: the first one that is not in use already, so that
@@ -593,7 +624,7 @@ impl Workspace {
     pub(super) fn render_recent_rows(&self, selected: usize, cx: &App) -> Vec<Div> {
         let colors = &self.appearance;
         let rows = self.recent_rows(cx);
-        let active = selected.min(rows.len().saturating_sub(1));
+        let active = self.recent_at(&rows, selected);
         let render = |(index, row): (usize, Row)| {
             let chosen = index == active;
             let ink = |color: u32| -> Hsla {

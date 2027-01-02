@@ -206,6 +206,7 @@ impl Workspace {
         if let Some(palette) = &mut self.palette {
             palette.selected = index;
             palette.scroll.scroll_to_item(index);
+            self.mark_recent(index, cx);
             cx.notify();
         }
     }
@@ -215,12 +216,15 @@ impl Workspace {
         let Some(palette) = &self.palette else {
             return;
         };
-        let count = match &palette.list {
-            PaletteList::Recent(_) => self.recent_rows(cx).len(),
-            _ => self.palette_matches(cx).len(),
+        let (count, selected) = match &palette.list {
+            PaletteList::Recent(_) => {
+                let rows = self.recent_rows(cx);
+                (rows.len(), self.recent_at(&rows, palette.selected))
+            }
+            _ => (self.palette_matches(cx).len(), palette.selected),
         };
         if count > 0 {
-            let current = palette.selected.min(count - 1);
+            let current = selected.min(count - 1);
             let step = if down { 1 } else { count - 1 };
             self.choose_in_palette((current + step) % count, cx);
         }
@@ -290,6 +294,10 @@ impl Workspace {
             "enter" | "return" => {
                 cx.stop_propagation();
                 if let Some(index) = self.palette.as_ref().map(|palette| palette.selected) {
+                    let index = match self.recent_rows(cx).as_slice() {
+                        [] => index,
+                        rows => self.recent_at(rows, index),
+                    };
                     self.run_palette_row(index, window, cx);
                 }
             }

@@ -344,8 +344,10 @@ impl Desk<'_> {
     /// Each row as `title (place)`, the chosen one with a `>` before it.
     fn rows(&mut self) -> Vec<String> {
         let rows = update(self.window, &self.view, |workspace, _, cx| {
+            let rows = workspace.recent_rows(cx);
             let chosen = workspace.palette.as_ref().unwrap().selected;
-            let rows = workspace.recent_rows(cx).into_iter().enumerate();
+            let chosen = workspace.recent_at(&rows, chosen);
+            let rows = rows.into_iter().enumerate();
             rows.map(|(at, row)| {
                 let mark = if at == chosen { "> " } else { "" };
                 (
@@ -496,6 +498,20 @@ fn a_closed_tab_leaves_the_open_list() {
         assert_eq!(desk.rows()[..2], ["logs (Work)", "> test (Work)"]);
         desk.presses("enter");
         assert_eq!(desk.tab(), "test");
+
+        // One above the chosen one goes, and that stays chosen.
+        desk.has(&work, terminals(), no_floats());
+        for tab in ["test", "shell", "logs"] {
+            desk.uses(&work, tab);
+        }
+        desk.opens_tabs();
+        desk.presses("down");
+        assert_eq!(desk.rows()[1..3], ["shell (Work)", "> test (Work)"]);
+        let rest = beside(slot("left", &["test"]), slot("right", &["logs"]));
+        desk.has(&work, rest, no_floats());
+        assert_eq!(desk.rows()[..2], ["logs (Work)", "> test (Work)"]);
+        desk.presses("enter");
+        assert_eq!(desk.tab(), "test");
     });
 }
 
@@ -618,9 +634,16 @@ fn ctrl_e_reaches_a_program_and_opens_the_files_of_an_explorer() {
             desk.goes_to(&work, document);
             assert!(desk.presses("ctrl-e").is_empty());
             assert!(desk.is_open() && desk.sees("recent-Files".into()));
-            assert_eq!(desk.rows().len(), usize::from(document != "/srv"));
+            let files = desk.rows();
+            assert_eq!(files.len(), usize::from(document != "/srv"));
             desk.presses("escape");
             assert!(!desk.is_open());
+            // It leads there from the list of the tabs, too.
+            desk.opens_tabs();
+            assert_ne!(desk.rows(), files);
+            desk.presses("ctrl-e");
+            assert_eq!(desk.rows(), files);
+            desk.presses("escape");
         }
 
         // A text field keeps it, and so does a file that is being edited.
@@ -633,6 +656,29 @@ fn ctrl_e_reaches_a_program_and_opens_the_files_of_an_explorer() {
         assert!(desk.sees("viewer-editor".into()));
         desk.presses("ctrl-e");
         assert!(!desk.is_open());
+    });
+}
+
+/// Other names of files on a host that has gone are not those of this computer.
+#[test]
+fn files_follow_their_own_machine_alone() {
+    with_desk(|desk| {
+        let work = desk.work.clone();
+        let panes = beside(slot("left", &["shell"]), slot("right", &["/srv/a.md"]));
+        desk.has(&work, panes, no_floats());
+        desk.uses(&work, "/srv/a.md");
+        desk.uses(&work, "shell");
+        let other = WindowWorkspace::new(Uuid::new_v4());
+        let gone = other.local_source().source_token().source_id();
+        let here = work.source_id();
+        for (source, name) in [(gone, "a.md"), (here, "b.md")] {
+            update(desk.window, &desk.view, |workspace, _, _| {
+                workspace.follow_files(source, |_| Some("/srv/b.md".into()));
+            });
+            desk.runs(KeyCommand::RecentFiles);
+            assert_eq!(desk.rows(), [format!("> {name} (/srv)")]);
+            desk.presses("escape");
+        }
     });
 }
 
