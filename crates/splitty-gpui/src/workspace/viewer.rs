@@ -399,7 +399,7 @@ impl Workspace {
             return false;
         };
         let command = Command::OpenFile {
-            new_tab: false,
+            tab: FileTab::Shown,
             screen: screen.to_owned(),
             pane: pane.pane_id().to_owned(),
             path,
@@ -789,7 +789,7 @@ impl Workspace {
                         return cx.notify();
                     }
                     Some(folder::Reply::OpenFile(path)) => {
-                        self.open_folder_file(&key, path, false, cx);
+                        self.open_folder_file(&key, path, FileTab::Shown, cx);
                         return self.sync_viewers(cx);
                     }
                     Some(folder::Reply::Handled) => return self.sync_viewers(cx),

@@ -456,6 +456,36 @@ mod tests {
         assert_eq!(model.displayed_panes(), ["b", "c"]);
     }
 
+    /// workspace-model, Active Pane of a Stack (Close a document that was
+    /// opened from another).
+    #[test]
+    fn a_closed_document_gives_way_to_the_one_it_was_opened_from() {
+        let linked = || {
+            let mut model = window();
+            model.select_tab("b");
+            let plan = open(&mut model, "b", "/plan.md", &[]);
+            let notes = open(&mut model, &plan, "/notes.md", &[]);
+            assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
+            (model, plan, notes)
+        };
+        let (mut model, plan, notes) = linked();
+        // Also where another tab was in front in between.
+        model.select_tab("a");
+        model.select_tab(&notes);
+        close(&mut model, &notes);
+        assert_eq!(model.displayed_panes(), [plan.as_str(), "c"]);
+        assert_eq!(model.focused_pane(), Some(plan.as_str()));
+        close(&mut model, &plan);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+
+        // Put aside, it stays there, and the terminal follows.
+        let (mut model, plan, notes) = linked();
+        assert!(model.minimize_tab("group", &plan));
+        close(&mut model, &notes);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+        assert!(model.is_minimized_tab(&plan));
+    }
+
     /// The order is kept for a new connection.
     #[test]
     fn the_tab_shown_before_outlasts_a_lost_connection() {

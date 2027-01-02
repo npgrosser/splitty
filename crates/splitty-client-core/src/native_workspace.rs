@@ -13,7 +13,7 @@ mod shares;
 mod source;
 mod ssh_prompts;
 mod viewers;
-pub use crate::connection::{SnapshotPart, MAX_PTY_COLS, MAX_PTY_ROWS};
+pub use crate::connection::{FileTab, SnapshotPart, MAX_PTY_COLS, MAX_PTY_ROWS};
 use crate::{
     appearance::{AppearanceSnapshot, ColorScheme, DrawerVisibilityResult},
     hub::{
@@ -238,7 +238,7 @@ pub enum CommandKind {
     /// Show a file of the pane's machine, by its absolute path, in a pane in
     /// front of this one or beside its other documents.
     OpenFile {
-        new_tab: bool,
+        tab: FileTab,
         screen: String,
         pane: String,
         path: String,

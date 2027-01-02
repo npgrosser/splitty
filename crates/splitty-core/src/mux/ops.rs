@@ -62,7 +62,7 @@ pub enum ViewerPlacement {
     Left,
     Above,
     Below,
-    /// The last tab of the anchor's slot, in the root layout or a floating entry.
+    /// A tab of the anchor's slot, in the root layout or a floating entry.
     Tab,
 }
 
@@ -340,6 +340,12 @@ pub enum ScreenOp {
         /// File).
         #[serde(default, skip_serializing_if = "is_false")]
         replace: bool,
+        /// With `new_pane_id`: opened from what `pane_id` shows, so a tab goes
+        /// next to it, as one without `new_pane_id` always does. Otherwise it
+        /// is a new tab behind the others, such as one from the menu for new
+        /// tabs, or a window of an earlier version has sent it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        beside: bool,
     },
 
     /// Add annotations to a viewer pane, or replace those with the same ID in

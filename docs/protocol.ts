@@ -159,6 +159,13 @@ interface ViewerState {
    */
   originPaneId?: string;
   /**
+   * The viewer pane it was opened from, or that showed it again last, such as
+   * a folder. Absent when a terminal did, or for a new tab without `beside`;
+   * kept when that pane closes. When the document leaves its slot as the
+   * active pane, this pane becomes active if it is there, else the origin.
+   */
+  openerPaneId?: string;
+  /**
    * Starts at 1; rises when `open_viewer` shows the same file again or gives
    * the pane a new text with `replace`.
    */
@@ -1600,15 +1607,17 @@ interface SetScratchpadOp {
  * Show a document in a new viewer pane, without a session or any effect
  * (servers with "viewer-v1"). With `paneId`, a directional placement puts it
  * beside that pane of the root layout as split_pane does (left/above before
- * it); "tab" appends it to the pane's slot as the active tab. A floating
+ * it); "tab" makes it the active tab of the pane's slot, right after the
+ * pane, or last with `newPaneId` and without `beside`. A floating
  * entry holds no splits, so beside a floating pane every placement is "tab".
  * Without `paneId`: the only pane of an empty root layout, else the right
  * half of a new horizontal split around the root layout. Without `newPaneId`,
  * a file or page a viewer pane of the screen already shows is not opened again: the
  * first such pane in layout order becomes its slot's active pane, its
  * `revision` rises by one, and a `paneId` that yields an origin becomes its
- * `originPaneId`. Any other document goes, whatever its placement, to the
- * slot of the first viewer pane that names the terminal `paneId` as its
+ * `originPaneId`; another pane than itself also sets or clears its
+ * `openerPaneId`. Any other document goes, whatever its placement, to the end
+ * of the slot of the first viewer pane that names the terminal `paneId` as its
  * origin and stands in another slot than that terminal, if there is one.
  * Rejected: a file path that is relative, starts with "//",
  * is over 4096 bytes, or holds a backslash, a "." or ".." segment, control
@@ -1622,12 +1631,19 @@ interface OpenViewerOp {
   type: "open_viewer";
   /**
    * The anchor. A terminal anchor is the origin; a viewer anchor passes on
-   * its own origin.
+   * its own origin and is the opener.
    */
   paneId?: string;
   /** Default "right". */
   placement?: "right" | "left" | "above" | "below" | "tab";
   newPaneId?: string;
+  /**
+   * With `newPaneId`: the document is opened from what `paneId` shows, so its
+   * tab goes next to that one, as without `newPaneId`. A window leaves it out
+   * for a tab from its menu for new tabs. Older servers ignore it and put
+   * every tab last.
+   */
+  beside?: boolean;
   source: OpenedDocument;
   /** A text's working directory; absolute. */
   cwd?: string;

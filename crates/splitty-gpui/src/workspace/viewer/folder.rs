@@ -597,7 +597,7 @@ impl Workspace {
         &mut self,
         key: &PaneKey,
         path: String,
-        new_tab: bool,
+        tab: FileTab,
         cx: &mut Context<Self>,
     ) {
         let Some((screen, source)) = self.folder_owner(key) else {
@@ -607,7 +607,7 @@ impl Workspace {
         self.send_captured(
             source,
             Command::OpenFile {
-                new_tab,
+                tab,
                 screen: screen.screen_id().to_owned(),
                 pane: key.pane_id().to_owned(),
                 path,
@@ -719,7 +719,7 @@ impl Workspace {
                     return;
                 }
                 if let Some(path) = preview.target.path() {
-                    self.open_folder_file(key, path, true, cx);
+                    self.open_folder_file(key, path, FileTab::Beside, cx);
                 }
                 return;
             }

@@ -166,6 +166,36 @@ impl Workspace {
         address: WebUrl,
         cx: &mut Context<Self>,
     ) {
+        self.open_page_beside(pane, pane.pane_id(), address, cx);
+    }
+
+    /// The same from the terminal in use (`page_opener`), next to the document
+    /// that has the keyboard instead of it, if one does.
+    pub(in crate::workspace) fn open_page_in_use(
+        &mut self,
+        pane: &TerminalToken,
+        address: WebUrl,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.model_for_source(pane.source_token().source_id());
+        let document = model.and_then(|model| {
+            let screen = model.shown()?;
+            let focused = screen.focused_pane()?;
+            let mut panes = screen.snapshot()?.panes.values();
+            let pane = panes.find(|pane| pane.id.as_str() == focused)?;
+            pane.viewer.is_some().then(|| focused.to_owned())
+        });
+        let beside = document.as_deref().unwrap_or(pane.pane_id());
+        self.open_page_beside(pane, beside, address, cx);
+    }
+
+    fn open_page_beside(
+        &mut self,
+        pane: &TerminalToken,
+        beside: &str,
+        address: WebUrl,
+        cx: &mut Context<Self>,
+    ) {
         let source = pane.source_token();
         let model = self.model_for_source(source.source_id());
         // The service would refuse it, and no word would be taken back.
@@ -181,7 +211,7 @@ impl Workspace {
         self.presence.wrote();
         let command = Command::OpenPage {
             screen,
-            pane: pane.pane_id().to_owned(),
+            pane: beside.to_owned(),
             address,
         };
         self.send_captured(source, command, cx);

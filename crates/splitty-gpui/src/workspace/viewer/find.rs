@@ -243,7 +243,7 @@ impl Workspace {
             self.folder_location(&key, path, directory, cx);
         } else if *base != path {
             let cmd = Command::OpenFile {
-                new_tab: false,
+                tab: FileTab::Shown,
                 screen,
                 pane: bar.key.pane_id().to_owned(),
                 path,

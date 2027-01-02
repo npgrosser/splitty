@@ -135,6 +135,10 @@ pub struct ViewerState {
     /// The terminal pane the viewer was opened from, kept when that pane closes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_pane_id: Option<PaneId>,
+    /// The viewer pane the document was opened from, such as a folder, when it
+    /// was not opened from the terminal itself. Kept as the origin is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener_pane_id: Option<PaneId>,
     /// Starts at 1 and rises when `open_viewer` shows the same file again.
     pub revision: u64,
     /// The pane's annotations in creation order, each with its thread
@@ -153,16 +157,25 @@ pub struct ViewerState {
 }
 
 impl ViewerState {
-    /// A new pane's record: revision 1, no annotations.
+    /// A new pane's record: opened from no other document, revision 1, no
+    /// annotations.
     pub fn new(source: ViewerSource, origin_pane_id: Option<PaneId>) -> Self {
         Self {
             source,
             origin_pane_id,
+            opener_pane_id: None,
             revision: 1,
             annotations: Vec::new(),
             last_annotation_number: 0,
             review_wait: None,
         }
+    }
+
+    /// The panes that the document gives way to when it leaves its group, the
+    /// first of them that is there: the document it was opened from, then its
+    /// terminal (`workspace-model`, Active Pane of a Stack).
+    pub fn opened_from(&self) -> impl Iterator<Item = &PaneId> {
+        self.opener_pane_id.iter().chain(&self.origin_pane_id)
     }
 }
 
@@ -175,6 +188,8 @@ struct StoredViewer {
     source: ViewerSource,
     #[serde(default)]
     origin_pane_id: Option<PaneId>,
+    #[serde(default)]
+    opener_pane_id: Option<PaneId>,
     revision: u64,
     #[serde(default)]
     annotations: Vec<ViewerAnnotation>,
@@ -187,6 +202,7 @@ impl From<StoredViewer> for ViewerState {
         let StoredViewer {
             source,
             origin_pane_id,
+            opener_pane_id,
             revision,
             mut annotations,
             last_annotation_number,
@@ -202,6 +218,7 @@ impl From<StoredViewer> for ViewerState {
         Self {
             source,
             origin_pane_id,
+            opener_pane_id,
             revision,
             annotations,
             last_annotation_number: last,

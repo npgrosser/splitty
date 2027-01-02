@@ -470,6 +470,18 @@ fn an_address_in_the_palette_opens_in_a_pane() {
         types(pane, "example.com/docs");
         let opened = ("p0".to_owned(), "https://example.com/docs".to_owned());
         assert_eq!(pane.opened(), [opened]);
+        // Next to a document that has the keyboard.
+        let selects = |pane: &mut Pane, tab: &str| {
+            pane.window.update(|window, cx| {
+                pane.view
+                    .update(cx, |view, cx| view.select(tab, window, cx))
+            });
+        };
+        selects(pane, "p1");
+        types(pane, "example.com/docs");
+        let opened = ("p1".to_owned(), "https://example.com/docs".to_owned());
+        assert_eq!(pane.opened(), [opened]);
+        selects(pane, "p0");
         // The user has asked for it.
         pane.open_again("https://example.com/docs");
         assert_eq!(pane.loaded(), ["https://example.com/docs"]);
@@ -1453,8 +1465,8 @@ fn a_port_of_the_list_opens_in_a_pane() {
             pane.draw();
             pane.opened();
             pane.click("popover-port-3000-action-0");
-            let opened = ("p0".to_owned(), "http://localhost:3000/".to_owned());
-            assert_eq!(pane.opened(), [opened], "with {focused} in use");
+            let opened = (focused.to_owned(), "http://localhost:3000/".to_owned());
+            assert_eq!(pane.opened(), [opened]);
             // Nothing opens in the browser.
             assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
             pane.forward("[]");

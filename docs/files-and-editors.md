@@ -72,7 +72,7 @@ sends directory arguments to the configured external editor.
 
 ## View files in Splitty: `splitty open`
 
-From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, as a tab in front of that terminal:
+From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, as a tab next to that terminal and in front of it:
 
 ```sh
 splitty open PLAN.md              # rendered Markdown, switchable to its source
@@ -104,7 +104,7 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 
 **Recordings.** Windows and macOS use their embedded web engine. In both the explorer and a file tab, playback starts only when you choose **Play**. The player fetches sections as it buffers or seeks. Changing tabs stops playback. MP4, M4V, MOV, WebM, OGV, MP3, M4A, AAC, WAV, FLAC, Ogg and Opus are recognized. Codec support depends on the system. With an older host, use **Open in tab**. Those hosts limit recordings to 96 MiB or 8 MiB and can send an initial chunk when opening the tab. Linux shows a notice because the desktop has no embedded web engine there.
 
-To read beside the terminal, drag the tab to one of its sides or use `--split`. Further files from this terminal then open there as tabs too. A file does not cover what you are doing: while you type, and while another terminal or a document that waits for your review is in front, it waits behind, and its tab has a dot. Closing a file brings its terminal back to the front.
+To read beside the terminal, drag the tab to one of its sides or use `--split`. Further files from this terminal then open there as tabs too. A file does not cover what you are doing: while you type, and while another terminal or a document that waits for your review is in front, it waits behind, and its tab has a dot. Closing a file brings its terminal back to the front, or the folder or document that you opened it from.
 
 **An image** is fitted into its pane. Click it to open it over the window: the wheel zooms at the pointer, dragging moves the image, a click switches between the whole image and its details, and `Esc` closes it. `+`, `-` and `0` work as well. The large image follows changes to its file too.
 

@@ -1299,7 +1299,7 @@ impl Workspace {
                 entry = entry.action(
                     IconName::Globe,
                     format!("Open port {remote} in a pane"),
-                    move |this, _, cx| this.open_page(&pane, address.clone(), cx),
+                    move |this, _, cx| this.open_page_in_use(&pane, address.clone(), cx),
                 );
             }
             if let (true, Some(local)) = (up && can_manage && !pending, row.local()) {

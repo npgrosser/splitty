@@ -95,6 +95,7 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
             source,
             cwd,
             replace,
+            beside: _,
         } => {
             // Only the CLI replaces a text, by title and origin; a window's
             // viewer is always a new pane.

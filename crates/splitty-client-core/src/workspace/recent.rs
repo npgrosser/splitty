@@ -26,8 +26,8 @@ impl ScreenModel {
     }
 
     /// Each group whose tab in front has left it since `last` shows the
-    /// terminal that this document was opened from, or else the tab shown
-    /// before. Without either the service's choice applies.
+    /// document that this one was opened from, or its terminal, or else the
+    /// tab shown before. Without any the service's choice applies.
     pub(super) fn go_back(&mut self, screen: &ScreenState, last: &ScreenState) {
         for (slot, gone) in self.selected_tabs.clone() {
             let Some(LayoutNode::Slot { pane_ids, .. }) = find_node(screen, &slot) else {
@@ -39,13 +39,14 @@ impl ScreenModel {
             if pane_ids.iter().any(|id| id.as_str() == gone) {
                 continue;
             }
-            let document = last.panes.get(&PaneId::from(gone.as_str()));
-            let origin = document
-                .and_then(|pane| pane.viewer.as_ref()?.origin_pane_id.as_ref())
-                .map(PaneId::as_str);
+            let gone = last.panes.get(&PaneId::from(gone.as_str()));
+            let document = gone.and_then(|pane| pane.viewer.as_ref());
+            let opened_from = document.into_iter().flat_map(|it| it.opened_from());
             let recent = self.recent_tabs.iter().rev().map(String::as_str);
-            let back = origin.into_iter().chain(recent).find(|pane| in_sight(pane));
-            if let Some(back) = back.map(str::to_owned) {
+            let mut before = opened_from.map(PaneId::as_str).chain(recent);
+            let back = before.find(|pane| in_sight(pane)).map(str::to_owned);
+            drop(before);
+            if let Some(back) = back {
                 self.show_tab(slot, back);
             }
         }

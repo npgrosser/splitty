@@ -1407,7 +1407,7 @@ impl SourceRuntime {
                 screen,
                 pane,
                 path,
-                new_tab,
+                tab,
             } => {
                 if !model.viewers_supported() {
                     Err(std::io::Error::new(
@@ -1421,7 +1421,7 @@ impl SourceRuntime {
                         "The pane is no longer on the shown Screen",
                     ))
                 } else {
-                    let result = self.client.open_file_in(&screen, &pane, &path, new_tab);
+                    let result = self.client.open_file_in(&screen, &pane, &path, tab);
                     if result.is_ok() {
                         model.mark_screen_dirty(&screen);
                     }
@@ -4126,7 +4126,7 @@ mod tests {
             send(
                 &mut shown,
                 CommandKind::OpenFile {
-                    new_tab: true,
+                    tab: FileTab::Beside,
                     screen: screen.clone(),
                     pane: anchor.clone(),
                     path: path.to_str().unwrap().into(),
@@ -4157,6 +4157,29 @@ mod tests {
             assert_eq!(model.slot_for(&initial), model.slot_for(&next));
             anchor = next;
         }
+        // viewer-panes, Opening A Viewer (A new tab behind the others).
+        let order = |w: &ShownWindow| {
+            let model = w.window.source(id).unwrap();
+            let screen = model.snapshot().unwrap();
+            let slot = screen.root.find_slot(&initial.as_str().into()).unwrap();
+            slot.collect_pane_ids()
+        };
+        let before = order(&shown);
+        send(
+            &mut shown,
+            CommandKind::OpenFile {
+                tab: FileTab::Last,
+                screen: screen.clone(),
+                pane: initial.clone(),
+                path: path.to_str().unwrap().into(),
+            },
+        );
+        shown
+            .pump("a folder tab behind the others", |w| {
+                order(w).len() == before.len() + 1
+            })
+            .await;
+        assert_eq!(order(&shown)[..before.len()], before);
         // A refresh uses the original preview path and the version that
         // actually arrived over the pane's connection.
         use crate::native_workspace::{FolderData, ViewerContent};
@@ -4499,7 +4522,7 @@ mod tests {
         let (id, token, terminal) = (shown.id, shown.token, shown.pane.clone());
         let open = |shown: &mut ShownWindow, pane: &str| {
             let kind = CommandKind::OpenFile {
-                new_tab: false,
+                tab: FileTab::Shown,
                 screen: screen.clone(),
                 pane: pane.into(),
                 path: "/w/docs/plan.md".into(),

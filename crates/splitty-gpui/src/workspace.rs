@@ -82,7 +82,7 @@ use splitty_client_core::appearance::{
 };
 use splitty_client_core::keymap::{self, Command as KeyCommand, Direction};
 use splitty_client_core::native_workspace::{
-    Command as WorkerCommand, CommandKind as Command, PtySize, SnapshotPart, Update,
+    Command as WorkerCommand, CommandKind as Command, FileTab, PtySize, SnapshotPart, Update,
     WindowPresenceCell, Worker,
 };
 use splitty_client_core::notifications::NotificationCenter;

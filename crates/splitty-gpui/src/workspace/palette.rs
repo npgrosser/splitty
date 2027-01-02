@@ -231,7 +231,7 @@ impl Workspace {
             PaletteCommand::Run(command) => self.run_command(command, window, cx),
             PaletteCommand::OpenPage(address) => {
                 if let Some(pane) = self.palette_opener() {
-                    self.open_page(&pane, address, cx);
+                    self.open_page_in_use(&pane, address, cx);
                 }
             }
         }

@@ -13,6 +13,17 @@ use splitty_transport::{
 use std::{collections::HashMap, io, sync::Arc};
 use uuid::Uuid;
 
+/// Which tab shows a file that a window opens from a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileTab {
+    /// The one that shows it already, or else a new one next to the pane.
+    Shown,
+    /// A new one next to the pane.
+    Beside,
+    /// A new one behind the other tabs of the group.
+    Last,
+}
+
 pub(crate) const MAX_ATTACHMENTS: usize = 128;
 const MAX_ID_BYTES: usize = 128;
 /// Bound the emulator allocations requested by a host in either a size
@@ -891,7 +902,7 @@ impl Client {
         self.command(text.len() + title.len(), || {
             let mut op = json!({
                 "type":"open_viewer", "paneId":anchor_pane_id, "newPaneId":pane,
-                "placement":"right",
+                "placement":"right", "beside":true,
                 "source":{"kind":"text", "title":title, "text":text}
             });
             if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty() && cwd.len() <= 4096) {
@@ -937,7 +948,7 @@ impl Client {
     /// A file of the service's machine in a viewer pane, placed as a document
     /// that a program shows from `anchor_pane_id`.
     pub fn open_file(&self, screen_id: &str, anchor_pane_id: &str, path: &str) -> io::Result<()> {
-        self.open_file_in(screen_id, anchor_pane_id, path, false)
+        self.open_file_in(screen_id, anchor_pane_id, path, FileTab::Shown)
     }
 
     pub(crate) fn open_file_in(
@@ -945,7 +956,7 @@ impl Client {
         screen_id: &str,
         anchor_pane_id: &str,
         path: &str,
-        new_tab: bool,
+        tab: FileTab,
     ) -> io::Result<()> {
         identifier(screen_id)?;
         identifier(anchor_pane_id)?;
@@ -957,9 +968,13 @@ impl Client {
                 "type":"open_viewer", "paneId":anchor_pane_id, "placement":"tab",
                 "source":{"kind":"file", "path":path}
             }});
-            if new_tab {
+            if tab != FileTab::Shown {
                 let id = Uuid::new_v4().simple().to_string();
                 message["op"]["newPaneId"] = json!(format!("viewer-{}", &id[..16]));
+            }
+            // Without an ID the service puts it there by itself.
+            if tab == FileTab::Beside {
+                message["op"]["beside"] = json!(true);
             }
             message
         })

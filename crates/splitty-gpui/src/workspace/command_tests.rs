@@ -1,7 +1,8 @@
 //! The keyboard commands that had no key of their own: each runs through
 //! the path its pointer control takes.
 use crate::workspace::{
-    chrome::view_tests::with_view, CloseTarget, Command, Destination, Update, WorkerCommand,
+    chrome::view_tests::{click, with_view},
+    CloseTarget, Command, Destination, FileTab, Update, WorkerCommand,
 };
 use crate::workspace::{ScreenKey, Workspace};
 use gpui_kit::{
@@ -621,6 +622,26 @@ fn new_tab_with_profile_opens_the_focused_groups_picker() {
             [b"x".to_vec()],
             "the keyboard returns to the terminal"
         );
+    });
+}
+
+/// viewer-panes, Opening A Viewer: the menu for new tabs opens behind the other
+/// tabs, whichever tab it takes the folder from.
+#[test]
+fn the_file_explorer_of_the_menu_opens_behind_the_other_tabs() {
+    with_view(|window, view| {
+        let panes = ["p0", "p1", "p2"];
+        let mut model = model(tabs(&panes, "p1"), no_floats(), &panes, "p1");
+        let source = model.lifecycle_token().source_id();
+        model.ui_test_reviews(source);
+        let mut receiver = setup(window, &view, model);
+        for selector in ["shell-profile-trigger-slot", "file-explorer"] {
+            click(window, selector);
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let sent: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(command.kind(),
+            Command::OpenFile { tab: FileTab::Last, pane, .. } if pane == "p1")));
     });
 }
 

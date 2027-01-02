@@ -663,7 +663,7 @@ impl Workspace {
             return;
         }
         let command = Command::OpenFile {
-            new_tab: true,
+            tab: FileTab::Last,
             screen: picker.source.slot.screen().screen_id().to_owned(),
             pane: picker.source.shown.clone(),
             path,

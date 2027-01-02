@@ -285,7 +285,7 @@ impl Workspace {
         let place = (host.map(str::to_owned), path.clone());
         let now = cx.background_executor().now();
         self.edits.wanted.push((place, now));
-        self.open_folder_file(key, path, true, cx);
+        self.open_folder_file(key, path, FileTab::Beside, cx);
     }
 
     fn start_edit(

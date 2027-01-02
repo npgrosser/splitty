@@ -13,7 +13,7 @@ use crate::workspace::{
 };
 use gpui_kit::{Entity, VisualTestContext};
 use splitty_client_core::appearance::{test_support::settings_snapshot_for_html, ColorScheme};
-use splitty_client_core::native_workspace::{HtmlAsset, ViewerContent, ViewerUpdate};
+use splitty_client_core::native_workspace::{FileTab, HtmlAsset, ViewerContent, ViewerUpdate};
 use std::rc::Rc;
 use tokio::sync::mpsc;
 
@@ -2035,7 +2035,7 @@ fn folder_navigation_keeps_the_original_file_separate_from_a_namesake() {
         v.click("folder-open");
         assert!(std::iter::from_fn(|| v.sent.try_recv().ok())
             .any(|command| matches!(command.kind(),
-            Command::OpenFile { new_tab:true, path, .. } if path == "/srv/b.html")));
+            Command::OpenFile { tab: FileTab::Beside, path, .. } if path == "/srv/b.html")));
         v.click("folder-row-b.html");
         assert_eq!(
             folder_read(v).target.path().as_deref(),
@@ -2453,7 +2453,7 @@ fn folder_preview_stays_inert_ignores_late_reads_and_opens_only_on_request() {
         assert!(v.window.did_prompt_for_new_path());
         v.click("folder-open");
         assert!(std::iter::from_fn(|| v.sent.try_recv().ok()).any(|command| matches!(command.kind(),
-            Command::OpenFile { new_tab:true, path, pane, .. } if path == "/srv/b.html" && pane == "p1")));
+            Command::OpenFile { tab: FileTab::Beside, path, pane, .. } if path == "/srv/b.html" && pane == "p1")));
         v.click("folder-close");
         assert!(!v.is_shown("folder-preview"));
         let local = tempfile::tempdir().unwrap();
