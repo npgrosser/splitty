@@ -78,7 +78,7 @@ enum Action {
     New,
 }
 
-fn parent(path: &str) -> Option<&str> {
+pub(super) fn parent(path: &str) -> Option<&str> {
     let (parent, _) = path.trim_end_matches('/').rsplit_once('/')?;
     Some(if parent.is_empty() { "/" } else { parent })
 }

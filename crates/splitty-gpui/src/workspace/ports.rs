@@ -77,7 +77,7 @@ pub(super) enum OpenOrigin {
     Hosts,
     Terminal(TerminalToken),
     Drawer(HostGroupTarget),
-    /// The page of this pane, for the system browser.
+    /// The page or document of this pane, for the system browser.
     Page(PaneKey),
     /// A page that is to appear in a pane.
     Pane,
@@ -1339,7 +1339,7 @@ impl Workspace {
             .filter_map(|(id, origin)| match origin {
                 OpenOrigin::Terminal(terminal) if !model.accepts_terminal(terminal) => Some(*id),
                 OpenOrigin::Drawer(group) if !group.is_current(model) => Some(*id),
-                OpenOrigin::Page(pane) if !self.has_page(pane) => Some(*id),
+                OpenOrigin::Page(pane) if !self.has_page_or_document(pane) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -1692,7 +1692,9 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|model| group.is_current(model))
                 }
-                Some(OpenOrigin::Page(pane)) => handle.terminal().is_none() && self.has_page(pane),
+                Some(OpenOrigin::Page(pane)) => {
+                    handle.terminal().is_none() && self.has_page_or_document(pane)
+                }
                 Some(OpenOrigin::Terminal(terminal)) => {
                     handle.terminal() == Some(terminal)
                         && self

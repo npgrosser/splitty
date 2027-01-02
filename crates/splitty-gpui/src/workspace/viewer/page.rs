@@ -571,7 +571,7 @@ impl Workspace {
             }
             PageEvent::AsksForWindow(address) => match page.home().next(address) {
                 Next::Load => cx.open_url(address),
-                Next::Host(address) => self.browse(key, &address, cx),
+                Next::Host(address) => self.browse_from(key, &address, cx),
                 Next::Refuse => {}
             },
             PageEvent::SavesFile => {
@@ -582,13 +582,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows an address of the pane's machine in the system browser.
-    fn browse(&mut self, key: &PaneKey, address: &WebUrl, cx: &mut Context<Self>) {
-        let Some(page) = self.pages.get(key) else {
+    /// Shows an address that a page or a document names in the system browser.
+    /// `localhost` is the machine of its pane.
+    pub(super) fn browse_from(&mut self, key: &PaneKey, address: &WebUrl, cx: &mut Context<Self>) {
+        let Some(model) = self.model_for_source(key.source_id()) else {
             return;
         };
-        let host = page.host.as_deref();
-        let Some((host, port)) = host.zip(pages::own_port(address)) else {
+        let Some((host, port)) = model.ssh_target().zip(pages::own_port(address)) else {
             return cx.open_url(address.as_str());
         };
         let request = MappingKey::new(host, port)
@@ -598,8 +598,12 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn has_page(&self, key: &PaneKey) -> bool {
-        self.pages.contains_key(key)
+    /// Whether a pane still shows what may have asked for the browser. What the
+    /// window keeps for a pane can outlast it until the next look.
+    pub(in crate::workspace) fn has_page_or_document(&self, key: &PaneKey) -> bool {
+        let model = self.model_for_source(key.source_id());
+        model.is_some_and(|model| model.screen_for(key.pane_id()).is_some())
+            && (self.pages.contains_key(key) || self.viewers.contains_key(key))
     }
 
     /// The title that the page of a pane gives itself.
@@ -1033,7 +1037,7 @@ impl Workspace {
             PageAction::Open => self.open_here(key, window, cx),
             PageAction::Browse => {
                 let address = page.address.clone();
-                self.browse(key, &address, cx);
+                self.browse_from(key, &address, cx);
             }
             PageAction::Go(Go::Back) if page.can_stay(cx) => {
                 page.stay(cx);

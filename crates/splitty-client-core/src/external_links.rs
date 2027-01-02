@@ -120,6 +120,74 @@ pub fn linked_file(target: &str, folder: Option<&str>) -> Option<String> {
     located(&decoded.ok()?, folder)
 }
 
+/// Where a link in a document leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentLink {
+    Web(WebUrl),
+    /// A file or folder on the machine of the document, by its absolute path,
+    /// and what the link names in it.
+    File {
+        path: String,
+        place: Option<String>,
+    },
+    /// What the link names in the document itself.
+    Place(String),
+}
+
+/// Where a link in a document leads that stands in `folder`. Unlike a message a
+/// document has addresses in its links: `#` begins a place in the target.
+pub fn document_link(target: &str, folder: Option<&str>) -> Option<DocumentLink> {
+    if let Some(address) = WebUrl::parse(target) {
+        return Some(DocumentLink::Web(address));
+    }
+    let (file, place) = match target.split_once('#') {
+        Some((file, place)) => (file, Some(place)),
+        None => (target, None),
+    };
+    let place = match place.map(|place| percent_decode_str(place).decode_utf8()) {
+        Some(place) => Some(place.ok()?.into_owned()),
+        None => None,
+    };
+    if target.starts_with('#') {
+        return place.map(DocumentLink::Place);
+    }
+    let path = document_path(file.split('?').next()?, folder)?;
+    Some(DocumentLink::File { path, place })
+}
+
+/// The file or folder that the address of a link in a document names.
+fn document_path(address: &str, folder: Option<&str>) -> Option<String> {
+    const FILE: &str = "file:";
+    let scheme = address.get(..FILE.len());
+    let address = match scheme.filter(|scheme| scheme.eq_ignore_ascii_case(FILE)) {
+        Some(_) => {
+            let rest = &address[FILE.len()..];
+            let path = match rest.strip_prefix("//") {
+                // The file is on the machine of the document.
+                Some(rest) => {
+                    let (host, path) = rest.split_at(rest.find('/')?);
+                    let is_own = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+                    is_own.then_some(path)?
+                }
+                None => rest,
+            };
+            path.starts_with('/').then_some(path)?
+        }
+        None => address,
+    };
+    // `//` begins a server elsewhere.
+    if address.is_empty() || address.starts_with("//") {
+        return None;
+    }
+    // Another scheme, unless it is a file with a place in it.
+    let first = address.split('/').next()?;
+    if first.contains(':') && !names_file(first) {
+        return None;
+    }
+    let decoded = percent_decode_str(without_place(address)).decode_utf8();
+    resolved(&decoded.ok()?, folder)
+}
+
 /// The file that a name in a message stands for, as [`linked_file`]. A name is
 /// no address: it means the characters that the reader sees.
 pub fn named_file(name: &str, folder: Option<&str>) -> Option<String> {
@@ -127,18 +195,24 @@ pub fn named_file(name: &str, folder: Option<&str>) -> Option<String> {
 }
 
 fn located(name: &str, folder: Option<&str>) -> Option<String> {
+    // Another scheme, or a place in the message itself.
+    if name.starts_with(['#', '?']) || name.split('/').next()?.contains(':') {
+        return None;
+    }
+    if matches!(name.rsplit('/').next(), None | Some("" | "." | "..")) {
+        return None;
+    }
+    resolved(name, folder)
+}
+
+/// A path as an absolute one, from `folder` where it is relative.
+fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
     let folder = folder.filter(|folder| folder.starts_with('/'));
     let (base, path) = match name.strip_prefix("~/") {
         Some(path) => (home(folder?)?, path),
         None if name.starts_with('/') => ("", name),
-        // Another scheme, or a place in the message itself.
-        None if name.starts_with(['#', '?']) => return None,
-        None if name.split('/').next()?.contains(':') => return None,
         None => (folder?, name),
     };
-    if matches!(path.rsplit('/').next(), None | Some("" | "." | "..")) {
-        return None;
-    }
     let mut parts = Vec::new();
     for part in base.split('/').chain(path.split('/')) {
         match part {
@@ -297,6 +371,75 @@ mod tests {
             Some("/root/a.md")
         );
         assert_eq!(linked_file("/w/a.md", None).as_deref(), Some("/w/a.md"));
+    }
+
+    #[test]
+    fn a_link_in_a_document_leads_to_the_web_to_a_file_or_to_a_place() {
+        let link = |target: &str| document_link(target, Some("/home/me/app/docs"));
+        let file = |path: &str, place: Option<&str>| {
+            Some(DocumentLink::File {
+                path: path.into(),
+                place: place.map(str::to_owned),
+            })
+        };
+        for (target, path, place) in [
+            ("plan.md", "/home/me/app/docs/plan.md", None),
+            (
+                "plan.md#the-goal",
+                "/home/me/app/docs/plan.md",
+                Some("the-goal"),
+            ),
+            (
+                "../src/main.rs#L12",
+                "/home/me/app/src/main.rs",
+                Some("L12"),
+            ),
+            ("../src/main.rs:12", "/home/me/app/src/main.rs", None),
+            ("a%20b%23c.md", "/home/me/app/docs/a b#c.md", None),
+            ("shot.png?raw=true", "/home/me/app/docs/shot.png", None),
+            ("examples/", "/home/me/app/docs/examples", None),
+            ("./", "/home/me/app/docs", None),
+            ("..", "/home/me/app", None),
+            ("../", "/home/me/app", None),
+            ("Makefile:12", "/home/me/app/docs/Makefile", None),
+            ("a%3Ab.md", "/home/me/app/docs/a:b.md", None),
+            ("/srv/a.md", "/srv/a.md", None),
+            ("file:///srv/a.md", "/srv/a.md", None),
+            ("FILE:///srv/a.md", "/srv/a.md", None),
+            ("file:/srv/a.md", "/srv/a.md", None),
+            ("file://localhost/srv/a.md", "/srv/a.md", None),
+            ("~/notes.md", "/home/me/notes.md", None),
+        ] {
+            assert_eq!(link(target), file(path, place), "{target}");
+        }
+        let place = |place: &str| Some(DocumentLink::Place(place.into()));
+        assert_eq!(link("#gr%C3%B6%C3%9Fe"), place("größe"));
+        assert_eq!(link("#"), place(""));
+        let web = WebUrl::parse("https://example.com/a.md#b").unwrap();
+        assert_eq!(link(web.as_str()), Some(DocumentLink::Web(web)));
+        for target in [
+            "",
+            "?a=b",
+            "//example.com/a.md",
+            "file:////example.com/a.md",
+            "file:",
+            "file://",
+            "tel:12345",
+            "sms:12345#a",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "mailto:me@example.com",
+            "vscode://file/etc/passwd",
+            "file://host/a.md",
+            "file:relative.md",
+            "../../../../../etc/passwd",
+            "a%00.md",
+            "#%ff",
+        ] {
+            assert_eq!(link(target), None, "{target}");
+        }
+        assert_eq!(document_link("plan.md", None), None);
+        assert_eq!(document_link("#a", None), place("a"));
     }
 
     #[test]

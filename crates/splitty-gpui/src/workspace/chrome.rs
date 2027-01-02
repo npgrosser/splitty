@@ -8,6 +8,33 @@ use gpui_kit::component::{
     Disableable, Icon, Sizable,
 };
 
+/// How a link in a text was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkClick {
+    Pointer,
+    /// A key, or a finger.
+    Key,
+    /// Not so that it is followed.
+    None,
+}
+
+pub(super) fn link_click(event: &ClickEvent) -> LinkClick {
+    match event {
+        ClickEvent::Mouse(click) => {
+            let keys = click.down.modifiers;
+            // The second click of a double click selects a word.
+            let selects = click.down.click_count > 1 || keys.shift || keys.alt;
+            if click.up.button == MouseButton::Left && !selects {
+                LinkClick::Pointer
+            } else {
+                LinkClick::None
+            }
+        }
+        ClickEvent::Touch(click) if click.long_press => LinkClick::None,
+        _ => LinkClick::Key,
+    }
+}
+
 pub(super) fn compact_group_actions(width: Option<Pixels>, window_scale: f32) -> bool {
     width.is_none_or(|width| f32::from(width) < 400. * window_scale)
 }

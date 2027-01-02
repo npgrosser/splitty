@@ -91,6 +91,8 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 
 **File paths.** Click the copy icon for the full path, including the current file in an image series. Click the path or press `Ctrl+L` (`⌘L` on macOS) to select it. Enter an absolute path or a path relative to the file's directory. `Tab` completes a known path on that host. `Enter` opens the file in the same tab group and `Esc` cancels. The host resolves the path. Shell variables and commands are never expanded.
 
+**Links.** Click a link in rendered Markdown or HTML: a web address opens in your browser, a file or folder in a tab next to the document, and a heading of the same Markdown document comes to the top. On an SSH host files and `localhost` are those of the host. Point at a link to see where it leads. A file opens at its beginning, also when the link names a heading in it. One that is open already comes to the front where it is.
+
 **Edit.** **Edit** in the pane's bar turns a text file of up to 1 MiB into a field with line numbers, colors, undo and search (`Ctrl+F`). `Ctrl+S` (`⌘S` on macOS) or **Save** writes it, also on an SSH host, and **View** ends editing and shows the document again. Nothing is saved by itself, and **View** asks where something is not. Until then the pane, its tab and its row in the drawer have a mark.
 
 - If something else changes the file meanwhile, such as an agent, your text stays as it is and the pane says so. **Discard mine** takes the file as it is now, **Save mine over it** replaces it. A save never replaces a version that you were not told of.

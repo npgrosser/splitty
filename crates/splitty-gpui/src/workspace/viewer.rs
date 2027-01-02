@@ -1,12 +1,14 @@
 //! Viewer panes: a file of the pane's host or a text the service keeps, shown
 //! in place of a terminal. The document is read while its pane is shown and
-//! read again when it changes. Nothing in it is run, loaded or followed, except
-//! in a trusted HTML document, which runs apart from the window ([`running`]).
+//! read again when it changes. Nothing in it is run or loaded, except in a
+//! trusted HTML document, which runs apart from the window ([`running`]), and a
+//! link is followed only by a click of the user ([`links`]).
 mod changes;
 mod diff;
 mod edit;
 pub(super) mod find;
 mod folder;
+mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
 mod trust;
 pub(super) use trust::HtmlTrust;
@@ -92,6 +94,10 @@ pub(super) struct ViewerPane {
     syntax_task: Option<gpui::Task<()>>,
     /// The longest source line: it gives the source view its width.
     widest: usize,
+    /// What the button was pressed on in the rendered view.
+    press: Option<links::Press>,
+    /// The pending way to a heading that a link names.
+    place_task: Option<gpui::Task<()>>,
     /// The pending read of the selection the rendered view has painted.
     passage_task: Option<gpui::Task<()>>,
     /// The thread the field replies to.
@@ -188,6 +194,8 @@ impl ViewerPane {
             syntax: None,
             syntax_task: None,
             widest: 0,
+            press: None,
+            place_task: None,
             passage_task: None,
             reply_to: None,
             lines: None,
@@ -1510,10 +1518,21 @@ impl Workspace {
                         let passage = key.clone();
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             if event.button == MouseButton::Left {
+                                this.press_document(&passage, event, cx);
                                 this.viewer_drop_passage(&passage, cx)
                             }
                         })
                     })
+                    // A link takes its click before it gets here.
+                    .on_mouse_up(MouseButton::Left, {
+                        let key = key.clone();
+                        cx.listener(move |this, _, _, _| this.release_document(&key))
+                    })
+                    .on_mouse_up_out(MouseButton::Left, {
+                        let key = key.clone();
+                        cx.listener(move |this, _, _, _| this.release_document(&key))
+                    })
+                    .debug_selector(|| "viewer-document".into())
                     .child(autoscroll::surface(
                         ("viewer-rendered", view.entity_id()),
                         view.read(cx).list_state(),
@@ -1536,7 +1555,15 @@ impl Workspace {
                             .selectable(true)
                             .scrollable(true)
                             // Resolve only in-memory raster bytes, never a URL.
-                            .on_link_click(|_, _, _, _| {})
+                            .link_tooltip(links::target_tooltip)
+                            .on_link_click({
+                                let (key, this) = (key.clone(), cx.weak_entity());
+                                move |target, event, _, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.click_link(&key, target, event, cx)
+                                    });
+                                }
+                            })
                             .image_source({
                                 let files = entry.assets.files.clone();
                                 let place = entry.assets.place();

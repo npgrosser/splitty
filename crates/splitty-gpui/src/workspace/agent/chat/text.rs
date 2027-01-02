@@ -1,6 +1,7 @@
 //! The window owns the selection across paragraphs, tables and plain prompts.
 //! Each conversation keeps its own text identities and scroll position.
 use super::*;
+use crate::workspace::chrome::{link_click, LinkClick};
 use gpui_kit::{
     base::{SelectableText, TextSelection},
     component::{
@@ -188,21 +189,10 @@ fn markdown(state: &Entity<TextViewState>, entry: &str, panel: WeakEntity<Panel>
         // Only the separately validated native thumbnails can show images.
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
         .on_link_click(move |target, event, _, cx| {
-            let mouse = match event {
-                ClickEvent::Mouse(click) => {
-                    let keys = click.down.modifiers;
-                    // The second click of a double click selects a word.
-                    if click.up.button != MouseButton::Left
-                        || click.down.click_count > 1
-                        || keys.shift
-                        || keys.alt
-                    {
-                        return;
-                    }
-                    true
-                }
-                ClickEvent::Touch(click) if click.long_press => return,
-                _ => false,
+            let mouse = match link_click(event) {
+                LinkClick::Pointer => true,
+                LinkClick::Key => false,
+                LinkClick::None => return,
             };
             let _ = panel.update(cx, |panel, cx| {
                 let press = panel.press.take();

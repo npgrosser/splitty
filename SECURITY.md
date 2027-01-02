@@ -225,6 +225,11 @@ part of that interface. Web pages and trusted HTML files use separate engines.
 - **Links in terminals** open only as bounded absolute `http(s)` URLs, and only
   on a click; every other scheme is dropped
   (`crates/splitty-client-core/src/external_links.rs`, with unit tests).
+- **Links in rendered documents** are followed only by a click of the user: an
+  absolute `http(s)` URL to the browser, a path to a viewer pane, which runs
+  nothing, and a heading to its place. Every other scheme is dropped, and a
+  tooltip shows the target (`document_link` in the same file;
+  `crates/splitty-gpui/src/workspace/viewer/links.rs`).
 - **Editor and folder hand-offs** that a process in a pane requests open only
   after **Open** in the window's notice; preferences choose an editor but never
   allow a launch (`crates/splitty-client-core/src/native_workspace/editors.rs`).
