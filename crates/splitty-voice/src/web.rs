@@ -1,10 +1,12 @@
 //! One request over HTTP, for the few things that are no session: signing in
-//! and out. Redirects are not followed.
+//! and out, and what the app looks up. Redirects are not followed.
 use crate::service::{reach, tls, Failure};
+use crate::worker;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{header, Request, Uri};
 use hyper_util::rt::TokioIo;
+use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -32,6 +34,21 @@ pub(crate) fn form(fields: &[(&str, &str)]) -> String {
         .iter()
         .map(|(name, value)| format!("{name}={}", encoded(value)));
     fields.collect::<Vec<_>>().join("&")
+}
+
+/// What is at this address, if it answers with a success. It runs beside the
+/// application, and ends when nobody waits for the answer any more.
+pub fn get(address: &str) -> impl Future<Output = Option<Vec<u8>>> {
+    let address = address.to_owned();
+    let (mut done, answer) = tokio::sync::oneshot::channel();
+    worker::spawn(async move {
+        let answer = tokio::select! {
+            answer = request(&address, None) => answer,
+            () = done.closed() => return,
+        };
+        let _ = done.send(answer.ok().filter(|(status, _)| *status == 200));
+    });
+    async move { answer.await.ok().flatten().map(|(_, body)| body) }
 }
 
 /// The status and the body of the answer. With a form it is a POST.
@@ -92,4 +109,58 @@ async fn exchange(
     connection.abort();
     let body = body.map_err(|_| Failure::Unreachable)?.to_bytes().to_vec();
     Ok((status, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn only_a_success_has_a_body_and_the_request_says_no_more_than_the_app() {
+        for (status, expected) in [
+            ("200 OK", Some(b"{}".to_vec())),
+            ("301 Moved Permanently", None),
+            ("403 Forbidden", None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/latest", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                while !asked.ends_with(b"\r\n\r\n") {
+                    asked.push(stream.read_u8().await.unwrap());
+                }
+                let answer = format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\n\r\n{{}}");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                String::from_utf8(asked).unwrap().to_lowercase()
+            });
+            assert_eq!(get(&address).await, expected, "{status}");
+            let asked = server.await.unwrap();
+            assert!(asked.starts_with("get /latest http/1.1\r\n"), "{asked}");
+            let mut names: Vec<_> = asked
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, _)| name)
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["accept", "host", "user-agent"]);
+            assert!(asked.contains("user-agent: splitty\r\n"), "{asked}");
+        }
+        assert_eq!(get("http://192.0.2.1/").await, None, "not encrypted");
+    }
+
+    #[tokio::test]
+    async fn a_request_ends_when_nobody_waits_for_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let waiting = get(&format!("http://{}/", listener.local_addr().unwrap()));
+        let (mut stream, _) = listener.accept().await.unwrap();
+        drop(waiting);
+        let mut asked = Vec::new();
+        let end = stream.read_to_end(&mut asked);
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
+        assert!(end.is_ok(), "the connection is still open");
+    }
 }

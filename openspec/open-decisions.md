@@ -8,6 +8,10 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Release check](specs/release-check/spec.md) RC-1 to RC-3** (2027-01-02, provisional, tbd)
+  - **RC-1** The check is on until the user turns it off. Alternative: ask at the first start.
+  - **RC-2** Only builds of a release tag check; local packages do not, also those of a tagged version. Alternative: a build option for local packages.
+  - **RC-3** A prerelease does not hear of later prereleases. Alternative: announce them to those who run one.
 - **[Files at a place](specs/viewer-panes/spec.md#requirement-opening-a-file-at-a-place) OAP-1 and OAP-2** (2027-01-02, provisional, tbd)
   - **OAP-1** A link to a line of a Markdown file shows the rendered document at what that line has become. Alternative: its source, where the line has a number.
   - **OAP-2** The lines that a link names are chosen in the source view, like lines chosen for a comment. Alternative: a mark of its own that fades.

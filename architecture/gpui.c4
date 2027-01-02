@@ -57,6 +57,10 @@ model {
       metadata { module 'splitty_gpui::voice' }
     }
 
+    gpui_updates = component 'gpui_updates' {
+      description 'The daily check for a newer release, shared by all windows. Only builds of a release have it.'
+      metadata { module 'splitty_gpui::updates' }
+    }
     gpui_web_view = component 'gpui_web_view' {
       description 'The system\'s web engine, embedded beneath the window\'s own content: WebView2 on Windows, WKWebView on macOS, none on Linux. It shows an HTML document, a web page or a built-in player. Only the player receives a private versioned range reader for one recording. One policy says what a document may do, and each engine refuses the rest once more. The document and the local files read for it have an origin of their own that the app answers from memory; the app hands it nothing else and hears nothing from it but that it shows or has ended. A page is loaded from its server, in an engine process apart from the documents and with stores of its machine\'s pages, and gets no window, file, device or program; the app hears its address, its title and whether its server answers. The app\'s command keys stay the app\'s while one of them has the keyboard.'
       metadata { module 'splitty_gpui::web_view' }
@@ -155,6 +159,11 @@ model {
     gpui_workspace -> gpui_web_view 'Find in live pages, serve isolated players with bounded recording ranges, run verified trusted HTML documents in their viewer panes, behind the rendered view until they have painted, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
     gpui_workspace -> splitty.client_core.client_pages 'Load a host\'s page through its forward and show the address at the host'
     gpui_main -> gpui_voice 'Read the settings of speech before the first window opens'
+    gpui_main -> gpui_updates 'Start the check for releases'
+    gpui_updates -> splitty.voice.voice_web 'Ask for the last release'
+    gpui_updates -> splitty.client_core.client_releases 'Read the answer, and hold the choices for all windows'
+    gpui_workspace -> gpui_updates 'Show the notice about a release, take the answer to it and switch the check'
+    gpui_workspace -> splitty.client_core.client_releases 'Name the page of a release'
     gpui_voice -> gpui_workspace 'Remember the window that is in a conversation, and hand it what the ear hears'
     gpui_voice -> gpui_keys 'Leave the shortcut of the assistant alone while that is off'
     gpui_voice -> gpui_web_view 'Tell the engine which keys belong to the window after that'

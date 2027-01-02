@@ -229,6 +229,17 @@ Keep the `shell-integration/` folder next to the binary. On a Mac, if the
 browser downloaded the archive, run
 `xattr -dr com.apple.quarantine ~/.local/share/splitty-cli`.
 
+## Updates
+
+The app tells you below the workspace when a newer release is out, and the notice
+leads to its page. You install it as described for your system above. **Skip this
+version** keeps quiet until the one after. Prereleases are never announced, and a
+prerelease you run hears only of a release that is newer than it.
+
+The app asks GitHub for this once a day. **Settings → About → Check for updates**
+turns it off ([what is sent](networking.md#the-check-for-a-newer-release)). Builds
+of your own do not check.
+
 ## Configuration
 
 The settings (Ctrl+,; macOS: Cmd+,) are saved in `config.toml` in

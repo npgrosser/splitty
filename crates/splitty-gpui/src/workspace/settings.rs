@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::keyboard::KeyboardPage;
 use super::voice::{AssistantPage, VoicePage};
 use super::Workspace;
+use crate::updates::Updates;
 
 const APPEARANCE: &[SettingsField] = &[
     SettingsField::InterfaceStyle,
@@ -369,6 +370,8 @@ pub(super) struct SettingsView {
     backend_version: Option<String>,
     /// The same for the daemon of this computer.
     daemon_version: Option<String>,
+    /// Why the choice about the check for releases was not kept.
+    update_error: Option<String>,
     pub(super) keyboard: KeyboardPage,
     voice: Entity<VoicePage>,
     assistant: Entity<AssistantPage>,
@@ -459,6 +462,7 @@ impl SettingsView {
             wsl,
             backend_version: None,
             daemon_version: None,
+            update_error: None,
             keyboard,
             voice: cx.new(|cx| VoicePage::new(window, cx)),
             assistant: cx.new(|cx| AssistantPage::new(workspace, window, cx)),
@@ -533,7 +537,31 @@ impl SettingsView {
                 ),
             );
         }
-        form
+        form.children(self.render_update_check(cx))
+    }
+
+    /// Only a build that has the check has a switch for it.
+    fn render_update_check(&self, cx: &mut Context<Self>) -> Option<Field> {
+        let switch = Switch::new("settings-update-check")
+            .accessibility_label("Check for updates")
+            .checked(Updates::checks(cx)?)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                let changed = Updates::set_checks(*on, cx);
+                this.update_error = changed.err().map(|error| format!("Not saved: {error}"));
+                cx.notify();
+            }));
+        let note =
+            "Asks GitHub about once a day whether a newer release is out. Nothing is installed.";
+        Some(
+            Field::new()
+                .label("Check for updates")
+                .description(self.update_error.clone().unwrap_or_else(|| note.into()))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-update-check".into())
+                        .child(switch),
+                ),
+        )
     }
 
     /// Checks the distribution off the UI thread and remembers it for the
@@ -2254,6 +2282,7 @@ mod wsl_tests {
 mod tests {
     use super::{SettingsView, WriteState};
     use crate::appearance::ThemeCatalog;
+    use crate::updates::Updates;
     use gpui_kit::{Entity, TestAppContext};
     use splitty_client_core::appearance::test_support::{settings_snapshot, Availability};
     use splitty_client_core::appearance::AppearanceSnapshot;
@@ -2329,6 +2358,22 @@ mod tests {
         });
         draw(window);
         assert!(window.debug_bounds("settings-about-backend").is_some());
+        let switch = "settings-update-check";
+        assert!(
+            window.debug_bounds(switch).is_none(),
+            "no build of a release"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("updates.json");
+        window.update(|_, cx| Updates::ui_test_found(path, "999.0.0", cx));
+        draw(window);
+        let row = window.debug_bounds(switch).expect("the switch");
+        let at = gpui_kit::point(row.left() + gpui_kit::px(10.), row.center().y);
+        window.simulate_click(at, gpui_kit::Modifiers::default());
+        window.update(|_, cx| {
+            assert_eq!(Updates::checks(cx), Some(false));
+            assert_eq!(Updates::news(cx), None, "what was found goes with it");
+        });
         window.update(|_, cx| {
             view.update(cx, |view, cx| view.set_backend_version(None, cx));
         });
