@@ -6,7 +6,6 @@ use super::acts::{Before, CameTo, Ground, Job, Next, Report, Sending, Verdict};
 use super::look::Waits;
 use super::*;
 use crate::voice::Voice;
-use crate::workspace::recent::Machine;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use splitty_client_core::assistant::{
     self, Action, Deed, Gate, Goal, Goals, Ids, Outcome, Scene, Stage, Target, Wish,
@@ -420,8 +419,6 @@ pub(super) struct Talk {
     /// told once it knew that. That is open for as long as a search goes on.
     found: Vec<(String, usize, Before)>,
     shown: files::Shown,
-    /// What the model knows as `~` on each computer.
-    pub(super) homes: Vec<(Machine, String)>,
     questions: u64,
     /// The mode is closed. This forgets what was said after a while, and ends
     /// the connection.
@@ -793,7 +790,6 @@ impl Workspace {
             has_slipped: false,
             found: Vec::new(),
             shown: files::Shown::default(),
-            homes: Vec::new(),
             questions: 0,
             _forgets: None,
             _events: events,
@@ -1169,8 +1165,6 @@ impl Workspace {
 
     /// Everything that is there now has a name for the model after this.
     pub(super) fn assistant_lists(&mut self, cx: &App) -> Option<(Scene, Vec<assistant::Fact>)> {
-        let homes = self.voice_homes(cx);
-        self.voice.conversation.as_mut()?.homes = homes;
         let scene = self.voice_scene(cx);
         let talk = self.voice.conversation.as_mut()?;
         let facts = scene.facts(&mut talk.ids);

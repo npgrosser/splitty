@@ -8,10 +8,10 @@ use crate::workspace::recent::Machine;
 use splitty_client_core::assistant::{
     Content, Explorer, Host, LastMove, Link, Pane, Scene, Screen,
 };
-use splitty_client_core::external_links::home_of;
+use splitty_client_core::external_links::{from_home, home_of};
 use splitty_client_core::settings::SettingsField;
 use splitty_client_core::workspace::{
-    PaneKey, ProgramState, ScreenState, SourceId, SourceStatus, ViewerSource,
+    PaneKey, ProgramState, ScreenState, SourceStatus, ViewerSource,
 };
 
 /// A folder as a shell there takes it, without the name of the user: the home
@@ -34,12 +34,12 @@ pub(super) fn folder(path: &str) -> String {
     }
 }
 
-/// The same for the model, which knows `home` as `~`. The home of somebody else
-/// keeps its whole path, so that no two folders look the same.
+/// The same where the home of the user there is known. Only that is `~` then, and
+/// that of somebody else keeps its whole path.
 fn told(path: &str, home: Option<&str>) -> String {
-    match home_of(path).zip(home) {
-        Some((other, home)) if other != home => path.to_owned(),
-        _ => folder(path),
+    match home.filter(|_| path.starts_with('/')) {
+        Some(home) => from_home(path, Some(home)),
+        None => folder(path),
     }
 }
 
@@ -52,26 +52,12 @@ pub(super) fn link(host: &Known) -> Link {
     }
 }
 
-/// The panes of a Screen in the order in which they stand there.
-fn panes_of(state: &ScreenState) -> impl Iterator<Item = String> + '_ {
-    let floats = state.floating.iter().map(|float| &float.root);
-    let nodes = std::iter::once(&state.root).chain(floats);
-    let ids = nodes.flat_map(|node| node.collect_pane_ids());
-    ids.map(|id| id.as_str().to_owned())
-}
-
 impl Workspace {
     pub(super) fn voice_scene(&self, cx: &App) -> Scene {
         let Some(model) = &self.model else {
             return Scene::default();
         };
         let hosts = self.voice_hosts();
-        let homes = self.voice_homes(cx);
-        let home_on = |machine: &Machine| {
-            let mut homes = homes.iter();
-            let (_, home) = homes.find(|(known, _)| known == machine)?;
-            Some(home.clone())
-        };
         let shown = model
             .shown_key()
             .filter(|_| self.destination == Destination::Screens);
@@ -88,14 +74,14 @@ impl Workspace {
             let machine = model.machine(key.source_id());
             let host = hosts.iter().find(|h| Some(h.target.as_str()) == machine);
             let home = self.machine_of(key.source_id());
-            let home = home.and_then(|machine| home_on(&machine));
+            let home = home.and_then(|machine| self.home_on(&machine));
             screens.push(Screen {
                 key: key.clone(),
                 name: name.map_or_else(|| format!("Screen {}", index + 1), hosts::display),
                 host: host.map(|host| host.name.clone()),
                 visible,
                 panes: state
-                    .map(|state| self.voice_panes(source, state, visible, home.as_deref(), cx))
+                    .map(|state| self.voice_panes(source, state, visible, home, cx))
                     .unwrap_or_default(),
             });
         }
@@ -109,7 +95,7 @@ impl Workspace {
                     )
                 }
             },
-            home: home_on(machine),
+            home: self.home_on(machine).map(str::to_owned),
             steps: steps.clone(),
         });
         let hosts = hosts.into_iter().map(|known| {
@@ -133,45 +119,11 @@ impl Workspace {
             hosts: hosts.collect(),
             templates: self.voice.library.templates(),
             skills: self.voice.library.known_skills(),
-            skills_folder: self.voice.library.skills_folder(),
+            skills_folders: self.voice.library.skills_folders(),
             settings: self.voice_settings(cx),
             back: self.voice.back.as_ref().map(|back| back.from.clone()),
             last_move,
         }
-    }
-
-    /// The home that the model knows as `~` on each computer: the first one that
-    /// it was told of there. It stays the same for as long as they talk.
-    pub(super) fn voice_homes(&self, cx: &App) -> Vec<(Machine, String)> {
-        let talk = self.voice.conversation.as_ref();
-        let mut homes = talk.map_or_else(Vec::new, |talk| talk.homes.clone());
-        let opened = self.model.iter().flat_map(|model| model.opened());
-        for key in opened.map(|opened| opened.key().clone()) {
-            let machine = self.machine_of(key.source_id());
-            let machine = machine.filter(|machine| homes.iter().all(|(known, _)| known != machine));
-            let source = self.model_for_source(key.source_id());
-            let state = source.and_then(|source| source.screen(key.screen_id())?.snapshot());
-            let Some(((machine, source), state)) = machine.zip(source).zip(state) else {
-                continue;
-            };
-            let mut folders = panes_of(state).filter_map(|id| {
-                let folder = self.folder_of(&source.pane_key(&id), cx)?;
-                home_of(&folder).map(str::to_owned)
-            });
-            if let Some(home) = folders.next() {
-                homes.push((machine, home));
-            }
-        }
-        homes
-    }
-
-    /// The one of them that is for the computer of a pane.
-    pub(super) fn home_on(&self, source: SourceId, cx: &App) -> Option<String> {
-        let machine = self.machine_of(source)?;
-        let mut homes = self.voice_homes(cx).into_iter();
-        homes
-            .find(|(known, _)| *known == machine)
-            .map(|(_, home)| home)
     }
 
     /// The settings that somebody may want to have a little different.
@@ -208,24 +160,29 @@ impl Workspace {
             false => Vec::new(),
         };
         let focused = source.focused_pane().filter(|_| visible);
-        let panes = panes_of(state).map(|id| {
-            let key = source.pane_key(&id);
+        let floats = state.floating.iter().map(|float| &float.root);
+        let nodes = std::iter::once(&state.root).chain(floats);
+        let ids = nodes.flat_map(|node| node.collect_pane_ids());
+        ids.map(|id| {
+            let key = source.pane_key(id.as_str());
             Pane {
-                visible: displayed.contains(&id),
+                visible: displayed.iter().any(|shown| shown == id.as_str()),
                 focused: focused == Some(id.as_str()),
                 content: self.voice_content(source, state, &key, home, cx),
                 key,
             }
-        });
-        panes.collect()
+        })
+        .collect()
     }
 
-    /// What an explorer shows, for a model that knows `home` as `~` there.
+    /// What an explorer shows. `home` is that of the user there. A service that
+    /// does not tell it changes no files either.
     pub(super) fn explorer(&self, key: &PaneKey, home: Option<&str>) -> Option<Explorer> {
         let chosen = self.chosen_entries(key).into_iter();
+        let directory = self.folder_path(key)?;
         Some(Explorer {
-            directory: self.folder_path(key)?.to_owned(),
-            home: home.map(str::to_owned),
+            directory: directory.to_owned(),
+            home: home.or_else(|| home_of(directory)).map(str::to_owned),
             chosen: chosen.map(Into::into).collect(),
             only_changed: self.lists_only_changed(key),
         })
@@ -313,6 +270,8 @@ mod tests {
         ] {
             assert_eq!(told(path, home), expected, "{path}");
         }
+        // As long as nobody has said which one that is, it can be any.
         assert_eq!(told("/home/you/shop", None), "~/shop");
+        assert_eq!(told("C:\\Users\\me\\shop", home), "~/shop");
     }
 }

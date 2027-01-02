@@ -16,6 +16,7 @@ mod transfer;
 mod view;
 
 use super::*;
+use crate::workspace::recent::Machine;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use splitty_client_core::document::{
@@ -53,6 +54,8 @@ pub(in crate::workspace) struct Explorers {
     pub(super) naming: Option<names::Naming>,
     /// What takes the last move or new name back.
     undo: Option<moves::Undo>,
+    /// The home of the user on each machine that has told it.
+    homes: HashMap<Machine, String>,
     lanes: transfer::Lanes,
     /// Where downloads go in a test.
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -67,6 +70,27 @@ impl Explorers {
         #[cfg(not(all(test, feature = "ui-test-support")))]
         let chosen: Option<std::path::PathBuf> = None;
         move || chosen.map_or_else(splitty_client_core::native_workspace::download_dir, Ok)
+    }
+}
+
+impl Workspace {
+    /// With a folder its service also tells the home of the user there.
+    pub(super) fn keep_home(&mut self, source: SourceId, content: &ViewerContent) {
+        let list = match content {
+            ViewerContent::Folder {
+                result: Ok(FolderData::Listing(list)),
+                ..
+            } => list,
+            _ => return,
+        };
+        if let Some((machine, home)) = self.machine_of(source).zip(list.home.clone()) {
+            self.explorers.homes.insert(machine, home);
+        }
+    }
+
+    /// The home of the user on a machine, once a folder was listed there.
+    pub(in crate::workspace) fn home_on(&self, machine: &Machine) -> Option<&str> {
+        self.explorers.homes.get(machine).map(String::as_str)
     }
 }
 

@@ -21,8 +21,7 @@ struct Shop<'a> {
     view: Entity<Workspace>,
     receiver: mpsc::Receiver<WorkerCommand>,
     revision: u64,
-    /// Whatever has opened since, behind the terminal. Nothing where it has
-    /// closed again.
+    /// Whatever has opened since, behind the terminal.
     opened: Vec<Value>,
     /// What it was told to do.
     did: Vec<String>,
@@ -98,7 +97,7 @@ impl Shop<'_> {
     fn asks_for(&mut self, text: &str) {
         tap(self.window, OPENS);
         self.comes("the skills", |shop| {
-            shop.updates(|w| w.voice.library.skills_folder())
+            shop.updates(|w| w.voice.library.skills_folders().pop())
         });
         goes_on(self.window, text);
     }
@@ -114,8 +113,7 @@ impl Shop<'_> {
         let mut panes =
             json!({"p0": {"id": "p0", "sessionId": "s0", "cwd": SHOP}, "p1": file("p1", SHOP)});
         let mut left = vec!["p0".to_owned()];
-        let opened = self.opened.iter().enumerate();
-        for (at, pane) in opened.filter(|(_, pane)| !pane.is_null()) {
+        for (at, pane) in self.opened.iter().enumerate() {
             let id = format!("p{}", at + 2);
             panes[&id] = pane.clone();
             panes[&id]["id"] = id.clone().into();
@@ -227,6 +225,7 @@ impl Shop<'_> {
                     let listing = Listing {
                         entries: all.map(entry).into(),
                         incomplete: false,
+                        home: Some("/home/me".into()),
                     };
                     let listing = FolderData::Listing(listing.into());
                     let (id, result) = (read.id, Ok(listing));
@@ -327,7 +326,7 @@ fn it_works_with_files_in_an_explorer() {
     let (service, script) = serve(move |fake| async move {
         let mut mind = fake.accept().await;
         let list = told(&mind.asked().await).join("\n");
-        let shop = "file explorer in \"/srv/shop\", the user has chosen \"a.md\"";
+        let shop = "file explorer in \"/srv/shop\", chosen there: \"a.md\"";
         assert!(list.contains(shop), "{list}");
         let step = |id, name, arguments| act(id, name, "Aufräumen", false, arguments);
         let rename = json!({"pane": "p2", "path": "docs/a.md", "name": "b.md"});
@@ -343,7 +342,7 @@ fn it_works_with_files_in_an_explorer() {
         mind.respond("r1", calls).await;
         for what in [
             "make the folder \\\"/srv/shop/docs\\\"",
-            "move \\\"/srv/shop/a.md\\\" (what the user has chosen there) to",
+            "move \\\"/srv/shop/a.md\\\" (what is chosen there) to",
             "rename \\\"/srv/shop/docs/a.md\\\" to \\\"b.md\\\"",
         ] {
             let question = mind.judged(&harmless()).await;
@@ -430,10 +429,11 @@ fn it_works_with_files_in_an_explorer() {
                 "list /srv/shop/src",
                 "branches of /srv/shop",
                 "changes of /srv/shop from fix/export beside p0",
-                "branches of /srv/shop/src",
+                // The download has led the explorer to `src` by now.
+                "branches of /srv/shop",
                 "changes of /srv/next from its start beside p1",
-                "changes of /srv/shop/src from HEAD beside p1",
-                "branches of /srv/shop/src",
+                "changes of /srv/shop from HEAD beside p1",
+                "branches of /srv/shop",
                 "open /srv/shop/src beside p1",
             ];
             assert_eq!(shop.did, expected);
@@ -512,7 +512,9 @@ fn a_step_is_about_the_files_that_were_meant() {
         let step = |id, name, arguments| act(id, name, "Aufräumen", false, arguments);
         let chosen = json!({"pane": "p2", "paths": [], "folder": "docs"});
         let named = json!({"pane": "p2", "path": ".env", "name": "env"});
+        let changes = json!({"pane": "p2", "what": "changes", "against": "export"});
         let calls = [
+            step("c0", "view", changes),
             step("c1", "move_files", chosen),
             step("c2", "rename_file", named),
             step("c3", "command", json!({"name": "Undo Move or Rename"})),
@@ -561,8 +563,13 @@ fn a_step_is_about_the_files_that_were_meant() {
                 });
             };
             did(shop, "rename /srv/shop/.env env");
-            let moved = "move /srv/shop/a.md to /srv/shop/docs";
-            assert_eq!(shop.did, [moved, "rename /srv/shop/.env env"]);
+            let expected = [
+                "branches of /srv/shop",
+                "changes of /srv/shop from fix/export beside p1",
+                "move /srv/shop/a.md to /srv/shop/docs",
+                "rename /srv/shop/.env env",
+            ];
+            assert_eq!(shop.did, expected);
 
             // What was moved last is something else when they answer.
             let undoes = |asked: &[Action]| *asked == [Action::Run(KeyCommand::UndoMove)];
@@ -590,8 +597,8 @@ fn a_step_is_about_the_files_that_were_meant() {
 }
 
 /// assistant, A Fixed Set Of Actions (The explorer goes elsewhere), and
-/// access-control, What The Assistant Is Told (Two homes on one computer): `~`
-/// is one folder on a computer, whichever explorer a call is about. One that the
+/// access-control, What The Assistant Is Told (Somebody else's home): `~` is the
+/// home of the user there, whichever pane a call is about. An explorer that the
 /// model has not been told of yet does nothing for it.
 #[test]
 fn a_path_means_the_same_in_every_explorer() {
@@ -601,8 +608,8 @@ fn a_path_means_the_same_in_every_explorer() {
         let mut mind = fake.accept().await;
         let list = told(&mind.asked().await).join("\n");
         for line in [
-            "p2 file explorer in \"~/app\"",
-            "p3 file explorer in \"/home/you/app\"",
+            "p2 file explorer in \"/home/you/app\"",
+            "p3 file explorer in \"~/app\"",
         ] {
             assert!(list.contains(line), "{list}");
         }
@@ -610,7 +617,7 @@ fn a_path_means_the_same_in_every_explorer() {
             let arguments = json!({"pane": pane, "path": path, "name": "b.md"});
             act(id, "rename_file", "Aufräumen", false, arguments)
         };
-        let calls = [rename("c1", "p3", "a.md"), rename("c2", "p3", "~/a.md")];
+        let calls = [rename("c1", "p2", "a.md"), rename("c2", "p2", "~/a.md")];
         mind.respond("r1", calls).await;
         for path in ["/home/you/app/a.md", "~/a.md"] {
             let question = mind.judged(&harmless()).await;
@@ -625,17 +632,24 @@ fn a_path_means_the_same_in_every_explorer() {
         assert_eq!(results[..2], expected);
         tells.send(()).unwrap();
         has_opened.recv().await.unwrap();
-        mind.respond("r2", [rename("c3", "p5", "a.md")]).await;
-        let results = told(&mind.asked().await);
-        let refused = "c3: Problem: This file explorer has shown other things";
-        assert!(results[0].starts_with(refused), "{}", results[0]);
+        let view = json!({"pane": "p2", "what": "~/docs"});
+        let view = act("c3", "view", "Aufräumen", false, view);
+        mind.respond("r2", [view, rename("c4", "p5", "a.md")]).await;
+        let mut results = told(&mind.asked().await);
+        while !results.iter().any(|result| result.starts_with("c3: ")) {
+            mind.respond("r3", []).await;
+            results.extend(told(&mind.asked().await));
+        }
+        let refused = "c4: Problem: This file explorer has shown other things";
+        let is_refused = results.iter().any(|result| result.starts_with(refused));
+        assert!(is_refused, "{results:?}");
         tells.send(()).unwrap();
         mind.rest().await;
     });
     with_view(|window, view| {
         with_shop(window, view, |shop| {
-            shop.opens("/home/me/app");
             shop.opens("/home/you/app");
+            shop.opens("/home/me/app");
             let _directory = speech(shop.window, &service, Some(key()), typing());
             shop.asks_for("räum hier auf");
             shop.comes("its turn", |_| is_told.try_recv().ok());
@@ -645,19 +659,9 @@ fn a_path_means_the_same_in_every_explorer() {
             let expected = [
                 "rename /home/you/app/a.md b.md",
                 "rename /home/me/a.md b.md",
+                "open /home/me/docs beside p2",
             ];
             assert_eq!(shop.did, expected);
-
-            // That stays so when the first one is gone.
-            (shop.opened[0], shop.opened[2]) = (Value::Null, Value::Null);
-            shop.changes();
-            let all = shop.explorers();
-            let shown = all
-                .iter()
-                .map(|(_, it)| (&*it.directory, it.home.as_deref()));
-            let home = Some("/home/me");
-            let expected = [("/home/you/app", home), (SHOP, home)];
-            assert_eq!(shown.collect::<Vec<_>>(), expected);
         });
     });
     script.join().unwrap();

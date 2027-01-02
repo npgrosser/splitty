@@ -34,18 +34,18 @@ fn machine(target: &str) -> &str {
     target.rsplit('@').next().unwrap_or(target)
 }
 
-/// What each host is called: its short name, unless an earlier one has that or
-/// another one is reached by it. Then it is where SSH goes.
-fn names_of_their_own(hosts: &[(&str, &str)]) -> Vec<String> {
+/// What each host is called: as the user has named it, or else without the
+/// account on it. Where an earlier one has that name, or another one is reached
+/// by it, it is the next of these, and in the end where SSH goes.
+fn names_of_their_own(hosts: &[(&str, Option<&str>)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for (target, short) in hosts {
-        let short = hosts::display(short);
-        let mut others = hosts.iter().filter(|(other, _)| other != target);
-        let is_reached = others.any(|(other, _)| hosts::display(other) == short);
-        names.push(match is_reached || names.contains(&short) {
-            true => hosts::display(target),
-            false => short,
-        });
+    for (target, alias) in hosts {
+        let others = hosts.iter().filter(|(other, _)| other != target);
+        let others: Vec<_> = others.map(|(other, _)| hosts::display(other)).collect();
+        let is_free = |name: &String| !names.contains(name) && !others.contains(name);
+        let shorter = alias.iter().copied().chain([machine(target)]);
+        let name = shorter.map(hosts::display).find(is_free);
+        names.push(name.unwrap_or_else(|| hosts::display(target)));
     }
     names
 }
@@ -91,8 +91,7 @@ impl Workspace {
         let all: Vec<_> = near.into_iter().chain(far).collect();
         let named = all.iter().map(|(target, _)| {
             let alias = self.hosts.accepted_alias(model.lifecycle_token(), target);
-            let alias = alias.filter(|alias| !alias.is_empty());
-            (*target, alias.unwrap_or_else(|| machine(target)))
+            (*target, alias.filter(|alias| !alias.is_empty()))
         });
         let names = names_of_their_own(&named.collect::<Vec<_>>());
         let hosts = all.into_iter().zip(names);
@@ -194,20 +193,15 @@ mod tests {
 
     #[test]
     fn no_two_hosts_have_the_same_name() {
+        let (mine, root, build) = ("me@build", "root@build", "build");
         for (hosts, names) in [
-            (
-                &[("me@build", "build"), ("root@build", "build")][..],
-                ["build", "root@build"],
-            ),
-            (
-                &[("me@build", "build"), ("build", "build")],
-                ["me@build", "build"],
-            ),
-            (
-                &[("build", "build"), ("me@build", "build")],
-                ["build", "me@build"],
-            ),
-            (&[("me@a", "b"), ("b", "c")], ["me@a", "c"]),
+            (&[(mine, None), (root, None)][..], ["build", root]),
+            (&[(mine, None), (build, None)], [mine, build]),
+            (&[(build, None), (mine, None)], [build, mine]),
+            (&[(mine, Some("ci")), (root, Some("ci"))], ["ci", "build"]),
+            // The account is for two on one host only.
+            (&[("me@a", Some("b")), ("b", Some("c"))], ["a", "c"]),
+            (&[("me@a", Some("x")), ("you@b", Some("x"))], ["x", "b"]),
         ] {
             assert_eq!(names_of_their_own(hosts), names, "{hosts:?}");
         }

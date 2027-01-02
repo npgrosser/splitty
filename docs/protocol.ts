@@ -2965,9 +2965,12 @@ export type FileServerMessage =
 // viewer-folders-v1. One scan of at most 2,048 children and 384 KiB of
 // valid names. The listing is a single JSON document in a viewer.chunk,
 // version l- followed by the hex SHA-256 of that JSON. Size is in bytes.
+// `home` is the home folder of the account that the server runs as, without
+// links. Older servers and those without one leave it out.
 export type ViewerFolder = {
   entries: { name: string; kind: "folder" | "file" | "other"; size: number; link: boolean }[];
   incomplete: boolean;
+  home?: string;
 };
 // viewer-trees-v1. All below a folder, a folder before what it holds. Links,
 // special files, unfinished uploads and what cannot be read are left out and
@@ -3295,6 +3298,8 @@ export interface ResolvedNativeTheme {
  * `save` answers 409 when one of this name exists and `replace` is not set. */
 export interface AssistantSkills {
   folder: string;
+  /** The same place without links, where it has another name then. */
+  real?: string;
   skills: AssistantSkill[];
   problems: { folder: string; reason: string }[];
 }

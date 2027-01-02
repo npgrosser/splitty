@@ -2634,7 +2634,7 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
         Action::View { pane, what } => {
             let body = match what {
                 View::Page(page) => Some(frame().child(command(&page.as_str().to_owned()))),
-                View::Changes(_) | View::File(_) | View::Entry(_) => None,
+                View::Changes { .. } | View::File(_) | View::Entry(_) => None,
             };
             ("Open this page?".into(), scene.place_of(pane), body)
         }

@@ -70,9 +70,14 @@ pub enum Place {
 /// What is shown beside the terminals.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// What Git knows as changed in the folder of the pane: by its branch, or
-    /// from the one with this name.
-    Changes(Option<String>),
+    /// What Git knows as changed: by the branch there, or from the one with this
+    /// name.
+    Changes {
+        against: Option<String>,
+        /// Where an explorer was when the model made the call. Otherwise it is
+        /// about the folder of the pane.
+        folder: Option<String>,
+    },
     /// A file or a folder. A relative one is meant from the folder of the pane.
     File(String),
     /// The same as an explorer meant it when the model made the call.
@@ -769,27 +774,35 @@ impl Action {
                 }
                 Self::Pause(Duration::from_secs_f64(seconds))
             }
-            "view" => Self::View {
-                pane: pane()?,
-                what: match text(arguments, "what")?.trim() {
+            "view" => {
+                let pane = pane()?;
+                let explorer = match scene.pane(&pane).map(|(_, pane)| &pane.content) {
+                    Some(Content::Explorer(explorer)) => Some(explorer),
+                    Some(Content::Unseen) => return Err(NOT_TOLD.into()),
+                    _ => None,
+                };
+                let what = match text(arguments, "what")?.trim() {
                     "" => return Err("what is empty".into()),
                     "changes" => {
                         let against = path(arguments["against"].as_str().unwrap_or_default())?;
-                        View::Changes((!against.is_empty()).then_some(against))
+                        View::Changes {
+                            against: (!against.is_empty()).then_some(against),
+                            folder: explorer.map(|explorer| explorer.directory.clone()),
+                        }
                     }
                     what if what.contains("://") => {
                         View::Page(WebUrl::parse(what).ok_or("That is no address of a web page")?)
                     }
                     file => {
                         let file = path(file)?;
-                        match scene.pane(&pane()?).map(|(_, pane)| &pane.content) {
-                            Some(Content::Explorer(explorer)) => View::Entry(explorer.file(&file)?),
-                            Some(Content::Unseen) => return Err(NOT_TOLD.into()),
-                            _ => View::File(file),
+                        match explorer {
+                            Some(explorer) => View::Entry(explorer.file(&file)?),
+                            None => View::File(file),
                         }
                     }
-                },
-            },
+                };
+                Self::View { pane, what }
+            }
             "download" | "move_files" | "rename_file" | "new_folder" => {
                 let pane = pane()?;
                 let explorer = match scene.pane(&pane).map(|(_, pane)| &pane.content) {

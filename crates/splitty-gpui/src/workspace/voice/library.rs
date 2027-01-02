@@ -46,10 +46,12 @@ impl Library {
         skills.map(about).collect()
     }
 
-    /// Where they are on this computer, once the service has said so.
-    pub(super) fn skills_folder(&self) -> Option<String> {
-        let skills = self.skills.as_ref()?.as_ref().ok()?;
-        Some(skills.folder.clone()).filter(|folder| !folder.is_empty())
+    /// Where they are on this computer, in each way to write that. Nothing until
+    /// the service has said so.
+    pub(super) fn skills_folders(&self) -> Vec<String> {
+        let known = self.skills.iter().flatten();
+        let folders = known.flat_map(|all| std::iter::once(&all.folder).chain(&all.real));
+        folders.filter(|it| !it.is_empty()).cloned().collect()
     }
 
     pub(super) fn skills(&self) -> Option<&Result<Arc<Skills>, SharedString>> {

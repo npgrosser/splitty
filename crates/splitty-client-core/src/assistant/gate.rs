@@ -1273,8 +1273,11 @@ impl Action {
             Self::Wait(_) => "wait for its end".into(),
             Self::Pause(time) => format!("wait for {} seconds", time.as_secs_f64()),
             Self::View { what, .. } => match what {
-                View::Changes(None) => "show what has changed".into(),
-                View::Changes(Some(from)) => format!("show what has changed from {from}"),
+                View::Changes { against: None, .. } => "show what has changed".into(),
+                View::Changes {
+                    against: Some(from),
+                    ..
+                } => format!("show what has changed from {from}"),
                 View::File(path) => format!("open {path}"),
                 View::Entry(file) => {
                     let name = file.path.rsplit('/').next();

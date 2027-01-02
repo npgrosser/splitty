@@ -29,8 +29,9 @@ pub struct Scene {
     /// What the user has written down about their own tools: the name of each
     /// skill, and when to use it.
     pub skills: Vec<(String, String)>,
-    /// Where these are on this computer. None as long as it has not said so.
-    pub skills_folder: Option<String>,
+    /// Where these are on this computer, in each way to write that. Nothing as
+    /// long as it has not said so.
+    pub skills_folders: Vec<String>,
     /// How the window looks, where a change builds on it.
     pub settings: Vec<(SettingsField, String)>,
     /// Where the user was before the last action went somewhere else.
@@ -228,10 +229,13 @@ impl Scene {
     /// Whether the skills that the assistant follows can change with one of
     /// these entries on a host, or on this computer.
     pub(super) fn teaches(&self, host: Option<&str>, touched: &[String]) -> bool {
-        let skills = self.skills_folder.as_deref().filter(|_| host.is_none());
-        // It can be any of them as long as nobody has said where they are.
-        let is_open = host.is_none() && skills.is_none() && !touched.is_empty();
-        is_open || touched.iter().any(|path| holds_skills(path, skills))
+        let skills = match host {
+            Some(_) => &[][..],
+            // It can be any of them as long as nobody has said where they are.
+            None if self.skills_folders.is_empty() => return !touched.is_empty(),
+            None => &self.skills_folders,
+        };
+        touched.iter().any(|path| holds_skills(path, skills))
     }
 
     /// The list that the model gets.

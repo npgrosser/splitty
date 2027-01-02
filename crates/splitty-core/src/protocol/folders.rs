@@ -77,6 +77,9 @@ pub struct Entry {
 pub struct Listing {
     pub entries: Vec<Entry>,
     pub incomplete: bool,
+    /// The home folder of the account that the service runs as, without links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl Listing {
@@ -85,6 +88,7 @@ impl Listing {
         self.entries.len() <= MAX_ENTRIES
             && self.entries.iter().map(|e| e.name.len()).sum::<usize>() <= MAX_NAMES
             && viewer_path_is_valid(directory)
+            && self.home.as_deref().is_none_or(viewer_path_is_valid)
             && self
                 .entries
                 .iter()
@@ -129,8 +133,19 @@ mod tests {
         let mut list = Listing {
             entries: vec![entry("file".into())],
             incomplete: true,
+            home: None,
         };
         assert!(list.valid_for("/p"));
+        // A service from before this says nothing of a home.
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(!json.contains("home"), "{json}");
+        let read: Listing = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.home, None);
+        for (home, is_valid) in [("/home/me", true), ("home", false), ("/a\nb", false)] {
+            list.home = Some(home.into());
+            assert_eq!(list.valid_for("/p"), is_valid, "{home:?}");
+        }
+        list.home = None;
         list.entries.push(entry("file".into()));
         assert!(!list.valid_for("/p"));
         list.entries[1].name = "../file".into();

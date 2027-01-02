@@ -388,6 +388,7 @@ fn listing(path: &str) -> Option<Listing> {
     Some(Listing {
         entries: names.iter().map(entry).collect(),
         incomplete: false,
+        home: None,
     })
 }
 

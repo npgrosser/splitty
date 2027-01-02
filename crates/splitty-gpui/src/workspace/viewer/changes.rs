@@ -334,6 +334,7 @@ impl ChangedFiles {
                 self.rows = Some(Arc::new(Listing {
                     entries: list.rows(),
                     incomplete: list.incomplete,
+                    home: None,
                 }));
                 self.list = Some(list);
                 self.error = None;

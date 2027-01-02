@@ -80,7 +80,7 @@ fn scene() -> Scene {
             commands: vec!["htop".into(), "nvtop".into()],
         }],
         skills: vec![("mail".into(), "Read my mail".into())],
-        skills_folder: Some("/home/me/.config/splitty/assistant/skills".into()),
+        skills_folders: vec!["/home/me/.config/splitty/assistant/skills".into()],
         settings: vec![(SettingsField::FontSize, "14".into())],
         back: None,
         last_move: None,
@@ -137,13 +137,11 @@ fn the_list_tells_what_is_chosen_in_an_explorer() {
     let shop = "file explorer in \"~/code/shop\"";
     for (chosen, only_changed, expected) in [
         (0, false, String::new()),
-        (3, false, format!(", the user has chosen {first}")),
+        (3, false, format!(", chosen there: {first}")),
         (
             7,
             true,
-            format!(
-                ", lists only changed files, the user has chosen {first} \"4\" \"5\" and 2 more"
-            ),
+            format!(", lists only changed files, chosen there: {first} \"4\" \"5\" and 2 more"),
         ),
     ] {
         let mut content = explorer(&all[..chosen]);
@@ -169,6 +167,10 @@ fn the_list_tells_what_is_chosen_in_an_explorer() {
     for (name, arguments) in [
         ("new_folder", json!({"pane": "p2", "path": "/w/new"})),
         ("view", json!({"pane": "p2", "what": "a.md", "against": ""})),
+        (
+            "view",
+            json!({"pane": "p2", "what": "changes", "against": "main"}),
+        ),
     ] {
         let refused = act(name, &arguments, &unseen, &ids).unwrap_err();
         assert!(refused.contains("has shown other things"), "{refused}");
@@ -447,14 +449,18 @@ fn what_is_shown_noted_and_set_is_checked() {
         pane: pane.clone(),
         what,
     };
-    assert_eq!(view("changes"), Ok(shown(View::Changes(None))));
+    let changes = |against: Option<&str>, folder: Option<&str>| View::Changes {
+        against: against.map(Into::into),
+        folder: folder.map(Into::into),
+    };
+    assert_eq!(view("changes"), Ok(shown(changes(None, None))));
     for (against, expected) in [
         (" ", None),
         (" main ", Some("main")),
         ("HEAD", Some("HEAD")),
     ] {
         let arguments = json!({"pane": "p3", "what": "changes", "against": against});
-        let changes = View::Changes(expected.map(str::to_owned));
+        let changes = changes(expected, None);
         assert_eq!(act("view", arguments), Ok(shown(changes)), "{against}");
     }
     let file = View::File("src/main.rs".into());
@@ -575,10 +581,9 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         serde_json::from_str::<Value>(&text).unwrap()
     };
     let told = hears(load_it.unwrap(), &chosen);
-    let action = "download \"~/code/shop/a.md\" (what the user has chosen there)";
+    let action = "download \"~/code/shop/a.md\" (what is chosen there)";
     assert_eq!(told["action"], action);
-    let place =
-        "file explorer in \"~/code/shop\", the user has chosen \"a.md\", in screen \"web\" \
+    let place = "file explorer in \"~/code/shop\", chosen there: \"a.md\", in screen \"web\" \
                  on this computer";
     assert_eq!(told["place"], place);
     let many: Vec<_> = (0..20).map(|n| format!("{n}.md")).collect();
@@ -598,10 +603,11 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     let onto = call("rename_file", onto).unwrap();
     assert!(matches!(onto.gate(&scene, false), Gate::Judge(_)));
     let mut elsewhere = scene.clone();
-    elsewhere.skills_folder = Some("/home/me/code/shop/prefs/assistant/skills".into());
+    let linked = "/home/me/code/shop/prefs/assistant/skills";
+    elsewhere.skills_folders.push(linked.into());
     assert_eq!(onto.gate(&elsewhere, false), teaches);
     // It could be anywhere.
-    elsewhere.skills_folder = None;
+    elsewhere.skills_folders.clear();
     assert_eq!(onto.gate(&elsewhere, false), teaches);
     elsewhere.screens[0].host = Some("devbox".into());
     assert!(matches!(onto.gate(&elsewhere, false), Gate::Judge(_)));

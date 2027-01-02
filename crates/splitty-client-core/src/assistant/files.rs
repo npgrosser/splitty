@@ -24,10 +24,11 @@ const MAX_SHOWN: usize = 300;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Explorer {
     pub directory: String,
-    /// What the model knows as `~` on this computer.
+    /// The home of the user on that computer, which the model knows as `~`.
     pub home: Option<String>,
-    /// What the user has chosen there, as the list names it. In a list of
-    /// changed files that is a path from the directory.
+    /// What is chosen there, by the user or since a step with files was about it.
+    /// It is as the list names it. In a list of changed files that is a path from
+    /// the directory.
     pub chosen: Vec<String>,
     /// It lists only what Git knows as changed, at any depth.
     pub only_changed: bool,
@@ -37,7 +38,7 @@ pub struct Explorer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Those {
     pub paths: Vec<String>,
-    /// The user has chosen them, and the call has not named them.
+    /// They are what is chosen there, and the call has not named them.
     pub are_chosen: bool,
 }
 
@@ -122,17 +123,22 @@ fn given(path: &str, field: &str) -> Result<String, String> {
 
 /// Whether skills change with this entry: it is in their folder, or their folder
 /// is in it. `skills` is where they are, as far as that is known.
-pub(super) fn holds_skills(path: &str, skills: Option<&str>) -> bool {
-    // No file system that takes `A` for `a` shall matter here.
-    let small = |path: &str| path.trim_end_matches('/').to_lowercase();
+pub(super) fn holds_skills(path: &str, skills: &[String]) -> bool {
+    // Neither a file system that takes `A` for `a` nor a `.` in a path shall
+    // matter here.
+    let small = |path: &str| {
+        let plain = path_from(path, "/", None);
+        let path = plain.as_deref().unwrap_or(path);
+        path.trim_end_matches('/').to_lowercase()
+    };
     let path = small(path);
     let is_in = |inner: &str, outer: &str| {
         let rest = inner.strip_prefix(outer);
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    let skills = skills.map(small);
+    let mut skills = skills.iter().map(|skills| small(skills));
     let holds = [".config", "application support", "splitty"];
-    skills.is_some_and(|skills| is_in(&skills, &path) || is_in(&path, &skills))
+    skills.any(|skills| is_in(&skills, &path) || is_in(&path, &skills))
         || super::gate::names_skills(&path)
         || holds.contains(&path.rsplit('/').next().unwrap_or_default())
 }
@@ -153,7 +159,7 @@ impl Explorer {
         }
         if !self.chosen.is_empty() {
             let chosen = some(self.chosen.iter().map(|name| short(name)), " ");
-            text += &format!(", the user has chosen {chosen}");
+            text += &format!(", chosen there: {chosen}");
         }
         text
     }
@@ -192,7 +198,7 @@ impl Explorer {
             self.at(&path)
         });
         let paths: Vec<_> = named.collect::<Result<_, String>>()?;
-        if paths.iter().map(String::len).sum::<usize>() > MAX_ALL {
+        if paths.iter().map(|path| path.chars().count()).sum::<usize>() > MAX_ALL {
             return Err("These paths are too long together. Take fewer at a time".into());
         }
         Ok(Those {
@@ -208,7 +214,7 @@ impl Those {
         match self.are_chosen {
             true => {
                 let some = some(paths.map(|path| short(&from_home(path, home))), ", ");
-                format!("{some} (what the user has chosen there)")
+                format!("{some} (what is chosen there)")
             }
             false => {
                 let paths: Vec<_> = paths.map(|path| told(path, home)).collect();
@@ -322,7 +328,7 @@ impl LastMove {
 
     /// Why nobody can decide about it, since it is too much to read.
     pub fn is_too_much(&self) -> Option<String> {
-        (self.label().len() > MAX_ALL).then(|| {
+        (self.label().chars().count() > MAX_ALL).then(|| {
             format!(
                 "The last move was about {} files, too many to name here. The user can take it \
                  back with the command",
@@ -402,7 +408,7 @@ mod tests {
             (those.paths.as_slice(), those.are_chosen),
             (&paths.map(String::from)[..], true)
         );
-        let label = "move \"~/app/~\", \"~/app/docs/a.md\", \"~/app/ b \" (what the user has \
+        let label = "move \"~/app/~\", \"~/app/docs/a.md\", \"~/app/ b \" (what is \
                      chosen there) to \"~/old\"";
         assert_eq!(moved.label(HOME), label);
         let names: Vec<_> = (0..7).map(|n| n.to_string()).collect();
@@ -513,6 +519,11 @@ mod tests {
             ("/", Some(mac), true),
             ("/home/me/prefs/assistant", Some(own), true),
             (
+                "/home/me/prefs",
+                Some("/home/me/x/.././prefs/assistant/skills"),
+                true,
+            ),
+            (
                 "/home/me/prefs/assistant/skills/mail/SKILL.md",
                 Some(own),
                 true,
@@ -521,7 +532,8 @@ mod tests {
             ("/home/me/pref", Some(own), false),
             ("/w/library", Some(mac), false),
         ] {
-            assert_eq!(holds_skills(path, skills), holds, "{path} {skills:?}");
+            let skills: Vec<_> = skills.into_iter().map(str::to_owned).collect();
+            assert_eq!(holds_skills(path, &skills), holds, "{path} {skills:?}");
         }
 
         let shown = explorer("/w/repo", &["mail", "b"]);
@@ -577,6 +589,14 @@ mod tests {
         assert!(renamed.back().iter().all(|back| back.names == names));
         assert_eq!(renamed.is_too_much(), None);
 
+        // They are counted as they are read.
+        let long = (0..600).map(|n| {
+            step(
+                &format!("/a/日本語の名前{n}"),
+                &format!("/b/日本語の名前{n}"),
+            )
+        });
+        assert_eq!(last(long.collect()).is_too_much(), None);
         let many = (0..3000).map(|n| step(&format!("/a/{n}"), &format!("/b/{n}")));
         let why = last(many.collect()).is_too_much().unwrap();
         assert!(why.contains("3000 files"), "{why}");

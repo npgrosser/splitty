@@ -2013,6 +2013,7 @@ fn listed_with_size(
             Listing {
                 entries,
                 incomplete: false,
+                home: None,
             }
             .into(),
         )),

@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::hosts::{HostAction, HostGroupTarget};
 use crate::workspace::viewer::{no_branches, Start};
 use splitty_client_core::assistant::{exact, Place, View};
-use splitty_client_core::external_links::{named_file, path_from, LinkedFile};
+use splitty_client_core::external_links::{home_of, named_file, path_from, LinkedFile};
 use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
 use splitty_client_core::workspace::diff::LAST_COMMIT;
 use splitty_client_core::workspace::PaneKey;
@@ -18,8 +18,14 @@ const AGAIN: Duration = Duration::from_millis(80);
 const MAX_NAMED: usize = 30;
 const NO_CHANGES: &str = "Nothing has opened. There may be no changes, or no repository of Git";
 
-/// The file or folder on the computer of a pane that works in `folder`.
-fn located(path: &str, folder: Option<&str>) -> Option<LinkedFile> {
+/// The file or folder on the computer of a pane that works in `folder`. Without
+/// the home of the user there, `~` is the one that this folder is in.
+fn located(path: &str, folder: Option<&str>, home: Option<&str>) -> Option<LinkedFile> {
+    let rest = path.strip_prefix('~');
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let home = home.or_else(|| home_of(folder?));
+    let whole = rest.zip(home).map(|(rest, home)| format!("{home}{rest}"));
+    let path = whole.as_deref().unwrap_or(path);
     let path = match path.trim_end_matches('/') {
         "." => folder?,
         "" => "/",
@@ -159,21 +165,24 @@ impl Workspace {
         let source = self.execution_token(pane.source_id());
         let source = source.ok_or("Its host is not connected")?;
         let why = match what {
-            View::Changes(None) => {
-                if !self.review_changes(source, &screen, pane.pane_id(), cx) {
-                    return Err(self.status.clone());
+            View::Changes { against, folder } => {
+                let folder = folder.clone().or_else(|| self.folder_of(pane, cx));
+                let folder = folder.ok_or("The working directory is not known")?;
+                if let Some(from) = against {
+                    return self.compare_beside(pane, source, screen, folder, from, cx);
                 }
+                self.review_folder(source, screen.screen_id(), pane.pane_id(), folder, None, cx);
                 NO_CHANGES
-            }
-            View::Changes(Some(from)) => {
-                return self.compare_beside(pane, source, screen, from, cx);
             }
             View::File(_) | View::Entry(_) => {
                 let folder = self.folder_of(pane, cx);
+                let machine = self.machine_of(pane.source_id());
+                let home = machine.and_then(|machine| self.home_on(&machine));
+                let home = home.map(str::to_owned);
                 let locate = |folder: Option<&str>| match what {
-                    View::File(path) => located(path, folder),
+                    View::File(path) => located(path, folder, home.as_deref()),
                     View::Entry(file) => Some(file.clone()),
-                    View::Changes(_) | View::Page(_) => None,
+                    View::Changes { .. } | View::Page(_) => None,
                 };
                 if !self.open_file(source, pane.pane_id(), folder, locate, cx) {
                     return Err("This path does not work there. Give the whole path".into());
@@ -193,22 +202,23 @@ impl Workspace {
         Ok(Done::Later(self.pane_comes(screen, before, why, cx)))
     }
 
-    /// Show what has changed in the folder of a pane from the branch that
-    /// somebody calls so. Which ones there are, its computer knows.
+    /// Show what has changed in a folder from the branch that somebody calls so.
+    /// Which ones there are, the computer of the pane knows.
     fn compare_beside(
         &mut self,
         pane: &PaneKey,
         source: SourceToken,
         screen: ScreenKey,
+        folder: String,
         from: &str,
         cx: &mut Context<Self>,
     ) -> Result<Done, String> {
         if !self.compares_branches(pane) {
             return Err("The Splitty on that computer is too old for this".into());
         }
-        let folder = self.folder_of(pane, cx);
-        let folder = folder.ok_or("The working directory is not known")?;
-        let home = self.home_on(pane.source_id(), cx);
+        let machine = self.machine_of(pane.source_id());
+        let home = machine.and_then(|machine| self.home_on(&machine));
+        let home = home.or_else(|| home_of(&folder)).map(str::to_owned);
         let (reply, mut answer) = mpsc::channel(1);
         let is_last_commit = from.eq_ignore_ascii_case(LAST_COMMIT);
         if !is_last_commit {
@@ -390,9 +400,13 @@ mod tests {
             (".", folder),
             ("/", Some("/")),
         ] {
-            let located = located(path, folder).map(|file| file.path);
+            let located = located(path, folder, None).map(|file| file.path);
             assert_eq!(located.as_deref(), found, "{path}");
         }
-        assert_eq!(located("README.md", None), None);
+        assert_eq!(located("README.md", None, None), None);
+        for (path, found) in [("~", "/root"), ("~/a.md", "/root/a.md"), ("~b", "/srv/~b")] {
+            let located = located(path, Some("/srv"), Some("/root"));
+            assert_eq!(located.unwrap().path, found);
+        }
     }
 }

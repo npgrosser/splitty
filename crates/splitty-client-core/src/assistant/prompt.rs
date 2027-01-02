@@ -205,7 +205,7 @@ pub fn tools(has_web: bool) -> Value {
             "Save files or folders in the download folder of the computer that the user sits at.",
             json!({
                 "pane": about(EXPLORER),
-                "paths": list("Their paths, all in the same folder. Empty for what the user has chosen in the explorer."),
+                "paths": list("Their paths, all in the same folder. Empty for what is chosen in the explorer."),
             }),
         ),
         act(
@@ -213,7 +213,7 @@ pub fn tools(has_web: bool) -> Value {
             "Move files or folders into another folder on the same computer.",
             json!({
                 "pane": about(EXPLORER),
-                "paths": list("Their paths. Empty for what the user has chosen in the explorer."),
+                "paths": list("Their paths. Empty for what is chosen in the explorer."),
                 "folder": about("The folder that they go into. It has to be there."),
             }),
         ),
