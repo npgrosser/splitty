@@ -30,6 +30,7 @@ pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_GPUI_FORCE_UPDATE_WIN
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_GPUI_KEYBOARD_LAYOUT_CHANGED + 1;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_DISPLAYS_CHANGED + 1;
+pub(crate) const WM_GPUI_CARRY_DRAG: u32 = WM_GPUI_PRESENTABILITY_CHANGED + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -228,6 +229,7 @@ impl WindowsWindowInner {
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
+            WM_GPUI_CARRY_DRAG if wparam.0 == self.validation_number => self.carry_drag(),
             WM_GPUI_CURSOR_STYLE_CHANGED | WM_GPUI_FORCE_UPDATE_WINDOW => {
                 self.handle_gpui_events(handle, msg, wparam, lparam)
             }

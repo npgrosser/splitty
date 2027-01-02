@@ -8746,6 +8746,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
  "objc2-web-kit",
  "percent-encoding",
  "raw-window-handle",
@@ -8766,6 +8767,7 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

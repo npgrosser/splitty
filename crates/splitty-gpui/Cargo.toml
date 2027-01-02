@@ -13,6 +13,11 @@ rust-version = "1.100"
 name = "web_view"
 harness = false
 
+# It runs itself once more, for the app and for what takes a drag.
+[[test]]
+name = "drag_out"
+harness = false
+
 [features]
 default = []
 # Expose the upstream capture API (native Linux capture is not implemented).
@@ -66,21 +71,31 @@ splitty-client-core = { path = "../splitty-client-core", features = ["agent-test
 # A speech service and a microphone of the test's own.
 splitty-voice = { path = "../splitty-voice", features = ["test-util"] }
 
+# What takes the drags of `tests/drag_out.rs`, and the desktop that it happens on.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Security", "Win32_System_Com_Marshal", "Win32_System_Console", "Win32_System_Memory", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
-# The window's own handle, to ask the system for square corners.
+# The window's own handle, to ask the system for square corners and for drags out of it.
 raw-window-handle = "0.6"
 # Running documents: the system's web engine, and the view it is embedded as.
 gpui_platform_windows = "=0.3.0"
 webview2-com = "0.39.1"
-# The above, and the languages of the user for speech.
-windows = { version = "0.62", features = ["System_UserProfile", "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The above, drags out of the window, and the languages of the user for speech.
+windows = { version = "0.62", features = ["System_UserProfile", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# What the above generates for objects that the system calls.
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Running documents: the system's web engine.
+# Running documents in the system's web engine, and drags of promised files out of the window.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSDragging", "NSDraggingSession", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSUserInterfaceItemIdentification", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSKeyValueObserving", "NSSet", "NSString", "NSUndoManager", "NSURL", "NSURLError", "NSURLRequest", "NSURLResponse", "NSUUID", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFilePromiseProvider", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSWindow", "NSWorkspace", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSKeyValueObserving", "NSProcessInfo", "NSSet", "NSString", "NSUndoManager", "NSURL", "NSURLError", "NSURLRequest", "NSURLResponse", "NSUUID", "objc2-core-foundation"] }
+# The kinds of promised files.
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+# The window's own handle, for drags out of it.
+raw-window-handle = "0.6"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFindConfiguration", "WKFindResult", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKUIDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 
 # The build host compiles the Windows icon and version resource.
@@ -88,7 +103,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std"
 embed-resource = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Pictures of the window, and its own handle for that.
+# Pictures of the window, and its own handle for that and for drags out of it.
 gpui_platform_linux = { version = "=0.3.0", default-features = false, features = ["x11"] }
 raw-window-handle = "0.6"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

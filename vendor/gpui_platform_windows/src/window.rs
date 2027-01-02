@@ -93,6 +93,7 @@ pub struct WindowsWindowState {
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
     pub(crate) native_views: NativeViews,
+    pub(crate) drag_out: DragOut,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -199,6 +200,7 @@ impl WindowsWindowState {
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
             native_views: NativeViews::default(),
+            drag_out: DragOut::default(),
         })
     }
 
@@ -1100,6 +1102,15 @@ impl PlatformWindow for WindowsWindow {
         self.state.native_views.key_down_before.set(Some(callback));
     }
 
+    fn can_start_external_drag(&self) -> bool {
+        true
+    }
+
+    fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
+        let ExternalDragPayload::Files(paths) = payload;
+        self.inner.hand_over_drag(paths)
+    }
+
     fn draw(&self, scene: &Scene) {
         self.inner.plan_native_views(scene);
         let background = self.state.background_appearance.get();
@@ -1237,6 +1248,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if let Some(effect) = self.0.own_drag_enters(pdataobj.as_ref(), pt) {
+            unsafe { *pdweffect = effect };
+            return Ok(());
+        }
         unsafe {
             let idata_obj = pdataobj.ok()?;
             let config = FORMATETC {
@@ -1294,6 +1309,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if let Some(effect) = self.0.own_drag_moves(pt) {
+            unsafe { *pdweffect = effect };
+            return Ok(());
+        }
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
@@ -1319,6 +1338,9 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        if self.0.own_drag_leaves().is_some() {
+            return Ok(());
+        }
         unsafe {
             self.0.drop_target_helper.DragLeave().log_err();
         }
@@ -1335,6 +1357,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if let Some(effect) = self.0.own_drag_drops(pt) {
+            unsafe { *pdweffect = effect };
+            return Ok(());
+        }
         let idata_obj = pdataobj.ok()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {

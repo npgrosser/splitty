@@ -351,6 +351,9 @@ jobs:
       - name: Run a hostile document in WebView2
         run: cargo test --locked -p splitty-gpui --test web_view
 
+      - name: Drag files out of a window into Explorer
+        run: cargo test --locked -p splitty-gpui --test drag_out
+
   aarch64:
     name: Static server (aarch64)
     if: github.event_name != 'schedule'

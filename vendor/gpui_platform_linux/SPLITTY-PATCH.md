@@ -45,6 +45,12 @@ pane's own server and needs the files themselves. The item's text is
 unchanged, so text inputs paste what they pasted before. X11 is unchanged.
 `file_list_names_only_local_files` covers the parsing.
 
+## Drags out of a window
+
+Local change in `src/linux/wayland/client.rs`: a drag that leaves the window
+offers its files as a copy only. Upstream offers a move as well, which file
+managers prefer on the same disk, and the files would be gone from their folder.
+
 ## Targeted checks
 
 From the enclosing workspace (test-support comes from its application member):

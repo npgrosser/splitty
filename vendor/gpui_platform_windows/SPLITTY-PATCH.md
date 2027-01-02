@@ -54,7 +54,35 @@ line in the log.
 Remove the path override when upstream shows native views on Windows, moves
 windows without relaying out an unchanged scene, restores a maximized window,
 hands out what a window draws, copies pictures as bitmaps, reports a clipboard
-that is in use and passes the checks below.
+that is in use, lets drags leave a window and passes the checks below.
+
+## Drags out of a window
+
+`src/drag_out.rs` is new: what upstream does of `start_external_drag` on macOS
+and Wayland only. `DoDragDrop` carries the drag, and a copy is its only effect.
+
+- It begins with a message of its own. GPUI hands a drag over within an update of
+  the application, and `DoDragDrop` runs a message loop in which the window's
+  callbacks need the application. A foreground task would not do either, because
+  all others wait for its end.
+- `offer_drag` lets the application offer something else than paths. It hands
+  GPUI an empty list of paths then.
+- `drag_data` makes the data object. Explorer copies in the background for it.
+  For the system's own object it copies within the drop, and the drag lasts as
+  long as that.
+- Over the window that it came from, a drag is again what it was before: the
+  window reports it without paths, and GPUI goes on with what it still has.
+  Another window of the application gets the paths of files as from any program,
+  and refuses a drag without paths.
+- A program that copies within its drop keeps the thread waiting. A COM message
+  filter runs the foreground tasks meanwhile, because COM leaves their message
+  in the queue. What the program reads can depend on a task.
+- `carry_drags_with` replaces `DoDragDrop` in a test, which has no hand on the
+  mouse.
+
+Changes to other files: the window and its drop target ask the module first,
+`handle_msg` knows its message, and `Cargo.toml` enables `Win32_Media_Audio`, where
+the message filter is.
 
 ## Targeted checks
 
@@ -64,9 +92,15 @@ application member):
 ```sh
 cargo test -p splitty-gpui -p gpui_platform_windows --features splitty-gpui/ui-test-support --lib
 cargo test -p splitty-gpui --test web_view
+cargo test -p splitty-gpui --test drag_out
 ```
 
 The unit tests cover what a scene shows of a view and which view a held button
 belongs to. The second command embeds the system's web engine in a real window.
 Menus over a view, dragging, focus and shortcuts need the window itself:
 `docs/gpui-spike.md` in the enclosing workspace has the acceptance record.
+
+The third command drags files out of a real window into Explorer and into a
+program that reads them within its drop, all on a desktop that nobody sees. It
+plays the mouse. What `DoDragDrop` makes of a real one, with Escape and the way
+back into the window, needs a hand.
