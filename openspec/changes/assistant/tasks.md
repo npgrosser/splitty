@@ -65,7 +65,8 @@
   - The builder is a Claude model. A GPT model reviewed the uncommitted change on `54cc450c`. Its probe: a hidden agent finishes twice between two turns. Expected: the line of the inbox goes out again. Observed: it did not, since an answer about agents alone told the model nothing.
   - Lead decision: confirmed and fixed, each such answer is noticed now. The view test covers it and fails without the fix. The focused recheck by the same reviewer found it fixed.
 - [x] 5.7 Run `scripts/check.py` for 3.21. It passed.
-- [ ] 5.8 Try the two sentences about the inbox in `docs/assistant-sentences.md` with the service.
+- [x] 5.8 Try the two sentences about the inbox in `docs/assistant-sentences.md` with the service.
+  - Tried without a window: the real instructions, calls and list with the service, on an invented workspace whose panes only a script moved. Seven cases, five times each: what is in the inbox, in German and English, the next one and the one after it, in both languages, an empty inbox, a focused entry, and an agent that finished again. All 35 came out as expected.
 - [x] 5.9 Independent review of 3.22 by a non-builder from a different model family.
   - The builder is a Claude model. A GPT model reviewed the uncommitted change on `54cc450c` and probed it with a view test: let an answer fade to its end, and let the next one come 16 ms later. Expected: the first one stays gone. Found: it was back at 89 % while its row closed.
   - Lead decisions: all three findings were confirmed and fixed. Besides that one: the links of a row on its way out still took clicks, and each time the pointer left a problem one more timer was started. `an_answer_that_has_faded_does_not_flash` covers the first and fails without its fix.
