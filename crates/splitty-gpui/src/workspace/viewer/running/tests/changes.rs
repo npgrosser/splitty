@@ -3,6 +3,7 @@ use super::*;
 use crate::workspace::viewer::changes::Mode;
 use splitty_client_core::document::changes::{Changed, FileChange, FolderChanges, Status};
 use splitty_client_core::document::ChangesRead;
+use splitty_client_core::external_links::Place;
 use splitty_client_core::native_workspace::{ChangesData, FolderData};
 use std::time::Duration;
 
@@ -119,6 +120,68 @@ fn a_file_is_compared_with_the_last_commit_beside_its_source() {
         answer(v, &next, Err("git"));
         assert!(v.is_shown("viewer-status"), "a failure is said");
     });
+}
+
+/// viewer-panes, Opening A File At A Place: a line comes into sight in what the
+/// pane shows, and in the source where the changes do not hold it.
+#[test]
+fn a_place_is_shown_in_the_changes_or_else_in_the_source() {
+    with_trusted_viewer("/srv/main.rs", |v| {
+        v.arrive("f-1", &format!("one\nTWO\nthree\n{}", "more\n".repeat(200)));
+        let (read, _) = question(v);
+        answer(v, &read, change("g-1", Status::Modified, Some(PATCH)));
+        v.click("viewer-mode-changes");
+        for (line, shown, chosen) in [
+            (2, Mode::Changes, None),
+            (150, Mode::Document, Some((149, 149))),
+        ] {
+            leads_to(v, line);
+            assert_eq!(mode(v), shown, "line {line}");
+            assert_eq!(place(v), (false, false, chosen), "line {line}");
+        }
+
+        // The comparison with a new version comes after that.
+        v.click("viewer-mode-changes");
+        v.arrive("f-2", "zero\none\nTWO\nthree\n");
+        leads_to(v, 3);
+        assert_eq!(mode(v), Mode::Changes);
+        assert_eq!(place(v), (true, false, None));
+        let (read, _) = question(v);
+        let patch = PATCH.replace("@@ -1,3 +1,3 @@\n", "@@ -1,3 +1,4 @@\n+zero\n");
+        answer(v, &read, change("g-2", Status::Modified, Some(&patch)));
+        v.draw();
+        assert_eq!(mode(v), Mode::Changes);
+        assert_eq!(place(v), (false, false, None));
+    });
+    // What comes before the first file of a patch is in the source only.
+    with_trusted_viewer("/srv/update.patch", |v| {
+        v.arrive("f-1", &format!("From: a\nSubject: b\n\n{PATCH}"));
+        leads_to(v, 9);
+        assert_eq!(place(v), (false, false, None));
+        leads_to(v, 2);
+        assert_eq!(place(v), (false, true, Some((1, 1))));
+    });
+}
+
+/// A link in the document of `p1` leads to a line of it.
+fn leads_to(v: &mut Viewer<'_>, line: usize) {
+    v.window.update(|_, cx| {
+        v.view.update(cx, |view, cx| {
+            let key = view.selected_model().unwrap().pane_key("p1");
+            view.show_place(&key, Place::Lines(line, line), cx)
+        })
+    });
+    v.draw();
+}
+
+/// Whether the window still waits to show a place, whether the source is in
+/// front by choice, and the lines chosen in it.
+fn place(v: &mut Viewer<'_>) -> (bool, bool, Option<(usize, usize)>) {
+    v.window.update(|_, cx| {
+        let view = v.view.read(cx);
+        let entry = view.viewers.values().next().unwrap();
+        (view.awaited_place.is_some(), entry.show_source, entry.lines)
+    })
 }
 
 #[test]

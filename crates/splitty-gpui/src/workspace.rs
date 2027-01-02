@@ -1467,6 +1467,7 @@ pub struct Workspace {
     activity_serial: u64,
     /// The documents of the viewer panes that were shown, by pane.
     viewer_bar: Option<viewer::find::Bar>,
+    awaited_place: Option<viewer::AwaitedPlace>,
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
     edits: viewer::Edits,
     html_trust: viewer::HtmlTrust,
@@ -2151,6 +2152,7 @@ impl Workspace {
             file_notices: Vec::new(),
             activity_serial: 0,
             viewer_bar: None,
+            awaited_place: None,
             viewers: HashMap::new(),
             edits: Default::default(),
             html_trust: Default::default(),
@@ -5983,6 +5985,7 @@ impl Workspace {
         self.sync_viewers(cx);
         self.sync_edits(window, cx);
         self.sync_running(window, cx);
+        self.reach_edited_place(window, cx);
         self.sync_pages(window, cx);
         self.sync_web_looks(cx);
         self.flush_visible(cx);

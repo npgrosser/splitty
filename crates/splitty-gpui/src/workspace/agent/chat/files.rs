@@ -5,7 +5,7 @@ use super::*;
 use gpui_kit::base::text::{RangeHighlight, RenderedText};
 use gpui_kit::component::text::{TextView, TextViewState};
 use markdown::{mdast::Node, to_mdast, ParseOptions};
-use splitty_client_core::external_links::{linked_file, named_file, names_file};
+use splitty_client_core::external_links::{linked_file, named_file, names_file, LinkedFile};
 use std::ops::Range;
 
 /// The names of files in a text, by their place in its source.
@@ -145,18 +145,18 @@ impl Panel {
         self.open_file(target, |folder| linked_file(target, folder), cx);
     }
 
-    /// Open a file on the machine of the agent. `path` tells which one it is
+    /// Open a file on the machine of the agent. `file` tells which one it is
     /// from the folder in which the agent works.
     fn open_file(
         &mut self,
         named: &str,
-        path: impl FnOnce(Option<&str>) -> Option<String>,
+        file: impl FnOnce(Option<&str>) -> Option<LinkedFile>,
         cx: &mut Context<Self>,
     ) {
         let folder = self.session().and_then(|session| session.cwd.clone());
         let route = self.route.clone();
         let opened = self.owner.update(cx, |workspace, cx| {
-            workspace.open_file(&route, folder, path, cx)
+            workspace.open_file(&route, folder, file, cx)
         });
         if opened.unwrap_or(false) {
             return;
@@ -213,6 +213,7 @@ mod view_tests {
     use agentctl_protocol::{Author, AuthorKind};
     use gpui_kit::{base::TextSelection, point, px, size, Modifiers, MouseButton};
     use gpui_kit::{Pixels, Point, VisualTestContext};
+    use splitty_client_core::external_links::Place;
     use tokio::sync::mpsc::Receiver;
 
     fn files(receiver: &mut Receiver<WorkerCommand>) -> Vec<String> {
@@ -273,6 +274,25 @@ mod view_tests {
                 assert!(files(&mut receiver).is_empty(), "{text}");
                 let selected = window.update(TextSelection::selected_text);
                 assert_eq!(selected.trim_end(), text.replace(['`', '*'], ""));
+            }
+            // The window keeps the place that was named until the file is there.
+            for (text, place) in [
+                ("See `/w/before-after.png`.", None),
+                ("See `/w/plan.md:12` too", Some(Place::Lines(12, 12))),
+                (
+                    "See [the plan there](/w/plan.md#goal)",
+                    Some(Place::Heading("goal".into())),
+                ),
+            ] {
+                let at = says(window, &panel, text);
+                window.simulate_click(at + on(60.), none);
+                window.run_until_parked();
+                let awaited = window.update(|_, cx| {
+                    let awaited = view.read(cx).awaited_place.as_ref();
+                    awaited.and_then(|it| it.fixture())
+                });
+                let path = files(&mut receiver).pop().unwrap();
+                assert_eq!(awaited, place.map(|place| (path, place)), "{text}");
             }
             // Plain words and other code are no names.
             let at = says(window, &panel, "A plain /w/plan.md and `self.drag`");

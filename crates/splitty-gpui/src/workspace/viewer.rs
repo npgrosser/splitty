@@ -10,6 +10,7 @@ pub(super) mod find;
 mod folder;
 mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
+pub(super) use links::AwaitedPlace;
 mod trust;
 pub(super) use trust::HtmlTrust;
 mod notes;
@@ -26,6 +27,7 @@ use changes::Mode;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::menu::ContextMenuExt as _;
 pub(super) use page::{allow_pages_through, PagePane};
+use splitty_client_core::external_links::{LinkedFile, Place};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::ViewerSource;
 
@@ -96,8 +98,6 @@ pub(super) struct ViewerPane {
     widest: usize,
     /// What the button was pressed on in the rendered view.
     press: Option<links::Press>,
-    /// The pending way to a heading that a link names.
-    place_task: Option<gpui::Task<()>>,
     /// The pending read of the selection the rendered view has painted.
     passage_task: Option<gpui::Task<()>>,
     /// The thread the field replies to.
@@ -195,7 +195,6 @@ impl ViewerPane {
             syntax_task: None,
             widest: 0,
             press: None,
-            place_task: None,
             passage_task: None,
             reply_to: None,
             lines: None,
@@ -388,13 +387,13 @@ impl Shows for Workspace {
 
 impl Workspace {
     /// Show a file that the chat over `pane` names, as `splitty open` does
-    /// there. `path` tells which one it is from `folder`, where the agent works,
+    /// there. `file` tells which one it is from `folder`, where the agent works,
     /// or else from the folder of the terminal. Whether it is a file.
     pub(super) fn open_file(
         &mut self,
         pane: &TerminalToken,
         folder: Option<String>,
-        path: impl FnOnce(Option<&str>) -> Option<String>,
+        file: impl FnOnce(Option<&str>) -> Option<LinkedFile>,
         cx: &mut Context<Self>,
     ) -> bool {
         let source = pane.source_token();
@@ -402,16 +401,18 @@ impl Workspace {
             return false;
         };
         let folder = folder.or_else(|| super::transfer::pane_cwd(model, pane.pane_id()));
-        let Some((path, screen)) = path(folder.as_deref()).zip(model.screen_for(pane.pane_id()))
+        let Some((file, screen)) = file(folder.as_deref()).zip(model.screen_for(pane.pane_id()))
         else {
             return false;
         };
+        let screen = screen.to_owned();
         let command = Command::OpenFile {
             tab: FileTab::Shown,
-            screen: screen.to_owned(),
+            screen: screen.clone(),
             pane: pane.pane_id().to_owned(),
-            path,
+            path: file.path.clone(),
         };
+        self.await_place(source, &screen, file, cx);
         // The user has asked for it: what was typed before does not hold it back.
         self.presence.wrote();
         self.send_captured(source, command, cx);
@@ -1026,7 +1027,8 @@ impl Workspace {
                                     let passage = key.clone();
                                     entry._view_events =
                                         Some(cx.observe(&view, move |this, _, cx| {
-                                            this.viewer_selection_changed(&passage, cx)
+                                            this.viewer_selection_changed(&passage, cx);
+                                            this.place_can_show(&passage, cx)
                                         }));
                                     view
                                 }
@@ -1084,6 +1086,7 @@ impl Workspace {
                 }
             }
         }
+        self.place_arrives(&key, cx);
         self.refresh_viewer_notes(&key, cx);
         cx.notify();
     }
@@ -1278,6 +1281,13 @@ impl Workspace {
             return edited;
         }
         let entry = self.viewers.get(&key);
+        if self.awaits_place(&key) {
+            // A view scrolls once it has been laid out.
+            let (this, key) = (cx.weak_entity(), key.clone());
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.reach_place(&key, cx));
+            });
+        }
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
         let file = matches!(source, Some(ViewerSource::File { .. }));
         let comparison = source.as_ref().is_some_and(|s| !file && s.is_diff());

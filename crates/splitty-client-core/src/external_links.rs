@@ -76,8 +76,8 @@ pub fn named_addresses(text: &str) -> Vec<WebUrl> {
 /// file, such as `self.drag` or `example.com`.
 const EXTENSIONS: &str = " adoc astro bash bat bib c c4 cc cfg cjs clj cmake cmd conf cpp cs css \
     csv cts cxx d2 dart diff erl ex exs fish fs gif glsl go gql gradle graphql h hcl hh hlsl hpp \
-    hs htm html ini ipynb java jl jpeg jpg js json json5 jsonl jsx kt kts less lock log lua m md \
-    mdx mjs mk ml mm mmd mts nim nix patch php pl plist png proto ps1 py pyi r rb rs rst sass \
+    hs htm html ini ipynb java jl jpeg jpg js json json5 jsonl jsx kt kts less lock log lua m \
+    markdown md mdown mdx mjs mk ml mm mmd mts nim nix patch php pl plist png proto ps1 py pyi r rb rs rst sass \
     scala scss service sh sql svelte svg swift tex tf toml ts tsv tsx txt vue webp wgsl xml yaml \
     yml zig zsh ";
 /// Names of files without an extension that says so.
@@ -93,7 +93,7 @@ const NO_FILES: &str =
 /// Whether a word that a message sets in code font is the name of a file, with
 /// or without a place in it such as `:12`.
 pub fn names_file(word: &str) -> bool {
-    let path = without_place(word);
+    let (path, _) = split_place(word);
     let is_listed = |list: &str, word: &str| list.contains(&format!(" {word} "));
     let name = path.rsplit('/').next().unwrap_or_default();
     let has_extension = name.rsplit_once('.').is_some_and(|(stem, extension)| {
@@ -106,32 +106,51 @@ pub fn names_file(word: &str) -> bool {
         && !is_listed(NO_FILES, &path.to_ascii_lowercase())
 }
 
-/// The file that the target of a link in a message stands for, as an absolute
-/// path on the machine of its agent, which works in `folder`. A place in the
-/// file is left out.
-pub fn linked_file(target: &str, folder: Option<&str>) -> Option<String> {
+/// A place in a file that a link names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The first and the last line, from 1.
+    Lines(usize, usize),
+    /// A heading by its name in links. An empty one is the beginning.
+    Heading(String),
+}
+
+/// A file or folder by its absolute path, and the place in it that was named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedFile {
+    pub path: String,
+    pub place: Option<Place>,
+}
+
+/// The file that the target of a link in a message stands for, on the machine
+/// of its agent, which works in `folder`.
+pub fn linked_file(target: &str, folder: Option<&str>) -> Option<LinkedFile> {
     let target = match target.strip_prefix("file://") {
         // The file is on the agent's machine, whatever name that has.
         Some(path) if !path.starts_with('/') => return None,
         Some(path) => path,
         None => target,
     };
-    let decoded = percent_decode_str(without_place(target)).decode_utf8();
-    located(&decoded.ok()?, folder)
+    let (mut file, mut place) = split_place(target);
+    // A `#` can be part of a name. It begins a heading only after a whole one.
+    let parts = file.split_once('#');
+    if let Some((named, heading)) = parts.filter(|it| names_file(it.0) && !it.1.contains('/')) {
+        let heading = percent_decode_str(heading).decode_utf8().ok()?;
+        (file, place) = (named, Some(Place::Heading(heading.into_owned())));
+    }
+    let decoded = percent_decode_str(file).decode_utf8().ok()?;
+    let path = located(&decoded, folder)?;
+    Some(LinkedFile { path, place })
 }
 
 /// Where a link in a document leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentLink {
     Web(WebUrl),
-    /// A file or folder on the machine of the document, by its absolute path,
-    /// and what the link names in it.
-    File {
-        path: String,
-        place: Option<String>,
-    },
-    /// What the link names in the document itself.
-    Place(String),
+    /// On the machine of the document.
+    File(LinkedFile),
+    /// In the document itself.
+    Place(Place),
 }
 
 /// Where a link in a document leads that stands in `folder`. Unlike a message a
@@ -145,18 +164,23 @@ pub fn document_link(target: &str, folder: Option<&str>) -> Option<DocumentLink>
         None => (target, None),
     };
     let place = match place.map(|place| percent_decode_str(place).decode_utf8()) {
-        Some(place) => Some(place.ok()?.into_owned()),
+        Some(place) => {
+            let place = place.ok()?.into_owned();
+            let lines = place.strip_prefix('L').and_then(lines);
+            Some(lines.unwrap_or(Place::Heading(place)))
+        }
         None => None,
     };
     if target.starts_with('#') {
         return place.map(DocumentLink::Place);
     }
-    let path = document_path(file.split('?').next()?, folder)?;
-    Some(DocumentLink::File { path, place })
+    let mut file = document_file(file.split('?').next()?, folder)?;
+    file.place = place.or(file.place);
+    Some(DocumentLink::File(file))
 }
 
 /// The file or folder that the address of a link in a document names.
-fn document_path(address: &str, folder: Option<&str>) -> Option<String> {
+fn document_file(address: &str, folder: Option<&str>) -> Option<LinkedFile> {
     const FILE: &str = "file:";
     let scheme = address.get(..FILE.len());
     let address = match scheme.filter(|scheme| scheme.eq_ignore_ascii_case(FILE)) {
@@ -184,14 +208,18 @@ fn document_path(address: &str, folder: Option<&str>) -> Option<String> {
     if first.contains(':') && !names_file(first) {
         return None;
     }
-    let decoded = percent_decode_str(without_place(address)).decode_utf8();
-    resolved(&decoded.ok()?, folder)
+    let (file, place) = split_place(address);
+    let decoded = percent_decode_str(file).decode_utf8().ok()?;
+    let path = resolved(&decoded, folder)?;
+    Some(LinkedFile { path, place })
 }
 
 /// The file that a name in a message stands for, as [`linked_file`]. A name is
 /// no address: it means the characters that the reader sees.
-pub fn named_file(name: &str, folder: Option<&str>) -> Option<String> {
-    located(without_place(name), folder)
+pub fn named_file(name: &str, folder: Option<&str>) -> Option<LinkedFile> {
+    let (file, place) = split_place(name);
+    let path = located(file, folder)?;
+    Some(LinkedFile { path, place })
 }
 
 fn located(name: &str, folder: Option<&str>) -> Option<String> {
@@ -227,8 +255,9 @@ fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
     viewer_path_is_valid(&path).then_some(path)
 }
 
-/// `name` without the place in the file: `:12`, `:12:5`, `:12-20` or `#L12-L20`.
-fn without_place(name: &str) -> &str {
+/// `name` without the lines at its end, and those: `:12`, `:12:5`, `:12-20` or
+/// `#L12-L20`.
+fn split_place(name: &str) -> (&str, Option<Place>) {
     let is_place = |place: &str, others: &str| {
         place.starts_with(|c: char| c.is_ascii_digit())
             && place
@@ -237,14 +266,35 @@ fn without_place(name: &str) -> &str {
     };
     if let Some((file, place)) = name.split_once("#L") {
         if is_place(place, "-LC") {
-            return file;
+            return (file, lines(place));
         }
     }
     let shorter = |name| match str::rsplit_once(name, ':') {
-        Some((file, place)) if is_place(place, "-") => file,
-        _ => name,
+        Some((file, place)) if is_place(place, "-") => Some((file, place)),
+        _ => None,
     };
-    shorter(shorter(name))
+    // Of two the second one is the column.
+    let Some((file, place)) = shorter(name) else {
+        return (name, None);
+    };
+    let (file, place) = shorter(file).unwrap_or((file, place));
+    (file, lines(place))
+}
+
+/// The lines that `12`, `12-20`, `12C5` or `12C5-L20C1` names, the smaller one
+/// first. Nothing else is a place, and there is no line 0.
+fn lines(place: &str) -> Option<Place> {
+    let line = |end: &str| {
+        let (line, column) = end.split_once('C').unwrap_or((end, "0"));
+        let is_number = |it: &str| !it.is_empty() && it.chars().all(|c| c.is_ascii_digit());
+        let named = (is_number(line) && is_number(column)).then_some(line)?;
+        named.parse::<usize>().ok().filter(|line| *line > 0)
+    };
+    let (first, last) = match place.split_once('-') {
+        Some((first, last)) => (line(first)?, line(last.strip_prefix('L').unwrap_or(last))?),
+        None => (line(place)?, line(place)?),
+    };
+    Some(Place::Lines(first.min(last), first.max(last)))
 }
 
 /// The home of the user whose folder this is.
@@ -323,21 +373,42 @@ mod tests {
     #[test]
     fn a_linked_file_is_one_on_the_machine_of_the_agent() {
         let folder = Some("/home/me/app");
-        for (target, path) in [
-            ("/w/a.png", "/w/a.png"),
-            ("docs/plan.md:12", "/home/me/app/docs/plan.md"),
-            ("./a.md#L3", "/home/me/app/a.md"),
-            ("../b/a.ts:12:5", "/home/me/b/a.ts"),
-            ("~/.config/x.toml", "/home/me/.config/x.toml"),
-            ("file:///w/two%20words.md", "/w/two words.md"),
-            ("/w/a:b/c.md", "/w/a:b/c.md"),
-            ("LICENSE", "/home/me/app/LICENSE"),
+        let file = |path: &str, place: Option<Place>| {
+            let path = path.to_owned();
+            Some(LinkedFile { path, place })
+        };
+        let heading = |name: &str| Some(Place::Heading(name.into()));
+        for (target, path, place) in [
+            ("/w/a.png", "/w/a.png", None),
+            (
+                "docs/plan.md:12",
+                "/home/me/app/docs/plan.md",
+                Some(Place::Lines(12, 12)),
+            ),
+            ("./a.md#L3", "/home/me/app/a.md", Some(Place::Lines(3, 3))),
+            (
+                "../b/a.ts:12:5",
+                "/home/me/b/a.ts",
+                Some(Place::Lines(12, 12)),
+            ),
+            ("~/.config/x.toml", "/home/me/.config/x.toml", None),
+            ("file:///w/two%20words.md", "/w/two words.md", None),
+            ("/w/a:b/c.md", "/w/a:b/c.md", None),
+            ("LICENSE", "/home/me/app/LICENSE", None),
+            (
+                "a.md#gr%C3%B6%C3%9Fe",
+                "/home/me/app/a.md",
+                heading("größe"),
+            ),
+            (
+                "a.markdown#goal",
+                "/home/me/app/a.markdown",
+                heading("goal"),
+            ),
+            ("/w/C#/a.md", "/w/C#/a.md", None),
+            ("/w/b.md#1/a.md", "/w/b.md#1/a.md", None),
         ] {
-            assert_eq!(
-                linked_file(target, folder).as_deref(),
-                Some(path),
-                "{target}"
-            );
+            assert_eq!(linked_file(target, folder), file(path, place), "{target}");
         }
         for target in [
             "",
@@ -359,49 +430,85 @@ mod tests {
         // that the reader sees.
         for (name, path) in [
             ("/w/%2e%2e/a.md", "/w/%2e%2e/a.md"),
+            ("/w/a.md#goal", "/w/a.md#goal"),
             ("one%20two.md:12", "/home/me/app/one%20two.md"),
             ("../b/a.ts", "/home/me/b/a.ts"),
         ] {
-            assert_eq!(named_file(name, folder).as_deref(), Some(path), "{name}");
+            let named = named_file(name, folder).unwrap();
+            assert_eq!(named.path, path, "{name}");
         }
         assert_eq!(linked_file("docs/plan.md", None), None);
         assert_eq!(linked_file("~/a.md", Some("/srv/app")), None);
         assert_eq!(
-            linked_file("~/a.md", Some("/root")).as_deref(),
-            Some("/root/a.md")
+            linked_file("~/a.md", Some("/root")),
+            file("/root/a.md", None)
         );
-        assert_eq!(linked_file("/w/a.md", None).as_deref(), Some("/w/a.md"));
+        assert_eq!(linked_file("/w/a.md", None), file("/w/a.md", None));
+    }
+
+    #[test]
+    fn a_place_is_one_line_or_several() {
+        for (name, place) in [
+            ("a.rs:12", Some((12, 12))),
+            ("a.rs:12:5", Some((12, 12))),
+            ("a.rs:12-20", Some((12, 20))),
+            ("a.rs:20-12", Some((12, 20))),
+            ("a.rs:12:5-9", Some((12, 12))),
+            ("a.rs#L12", Some((12, 12))),
+            ("a.rs#L12-L20", Some((12, 20))),
+            ("a.rs#L12-20", Some((12, 20))),
+            ("a.rs#L12C5-L20C1", Some((12, 20))),
+            // The file all the same.
+            ("a.rs", None),
+            ("a.rs:0", None),
+            ("a.rs:12-", None),
+            ("a.rs:1-2-3", None),
+            ("a.rs:99999999999999999999999", None),
+            ("a.rs#L12C", None),
+        ] {
+            let place = place.map(|(first, last)| Place::Lines(first, last));
+            assert_eq!(split_place(name), ("a.rs", place), "{name}");
+        }
     }
 
     #[test]
     fn a_link_in_a_document_leads_to_the_web_to_a_file_or_to_a_place() {
         let link = |target: &str| document_link(target, Some("/home/me/app/docs"));
-        let file = |path: &str, place: Option<&str>| {
-            Some(DocumentLink::File {
-                path: path.into(),
-                place: place.map(str::to_owned),
-            })
+        let file = |path: &str, place: Option<Place>| {
+            let path = path.to_owned();
+            Some(DocumentLink::File(LinkedFile { path, place }))
         };
+        let heading = |name: &str| Place::Heading(name.into());
+        let lines = Some(Place::Lines(12, 12));
         for (target, path, place) in [
             ("plan.md", "/home/me/app/docs/plan.md", None),
             (
                 "plan.md#the-goal",
                 "/home/me/app/docs/plan.md",
-                Some("the-goal"),
+                Some(heading("the-goal")),
             ),
             (
                 "../src/main.rs#L12",
                 "/home/me/app/src/main.rs",
-                Some("L12"),
+                lines.clone(),
             ),
-            ("../src/main.rs:12", "/home/me/app/src/main.rs", None),
+            (
+                "../src/main.rs:12",
+                "/home/me/app/src/main.rs",
+                lines.clone(),
+            ),
+            (
+                "a.md:12#L2-cache",
+                "/home/me/app/docs/a.md",
+                Some(heading("L2-cache")),
+            ),
             ("a%20b%23c.md", "/home/me/app/docs/a b#c.md", None),
             ("shot.png?raw=true", "/home/me/app/docs/shot.png", None),
             ("examples/", "/home/me/app/docs/examples", None),
             ("./", "/home/me/app/docs", None),
             ("..", "/home/me/app", None),
             ("../", "/home/me/app", None),
-            ("Makefile:12", "/home/me/app/docs/Makefile", None),
+            ("Makefile:12", "/home/me/app/docs/Makefile", lines.clone()),
             ("a%3Ab.md", "/home/me/app/docs/a:b.md", None),
             ("/srv/a.md", "/srv/a.md", None),
             ("file:///srv/a.md", "/srv/a.md", None),
@@ -412,9 +519,11 @@ mod tests {
         ] {
             assert_eq!(link(target), file(path, place), "{target}");
         }
-        let place = |place: &str| Some(DocumentLink::Place(place.into()));
+        let place = |name: &str| Some(DocumentLink::Place(heading(name)));
         assert_eq!(link("#gr%C3%B6%C3%9Fe"), place("größe"));
         assert_eq!(link("#"), place(""));
+        assert_eq!(link("#L12"), lines.map(DocumentLink::Place));
+        assert_eq!(link("#LL12"), place("LL12"));
         let web = WebUrl::parse("https://example.com/a.md#b").unwrap();
         assert_eq!(link(web.as_str()), Some(DocumentLink::Web(web)));
         for target in [

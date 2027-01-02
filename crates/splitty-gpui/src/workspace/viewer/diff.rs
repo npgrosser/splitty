@@ -157,9 +157,10 @@ impl View {
         false
     }
 
-    pub(super) fn reveal(&mut self, index: usize) {
+    /// Shows a line of the patch. Whether the view has it.
+    pub(super) fn reveal(&mut self, index: usize) -> bool {
         let Some(file) = self.patch.file_at(index) else {
-            return;
+            return false;
         };
         if self.file != file {
             self.select(file);
@@ -172,6 +173,7 @@ impl View {
         if let Some(row) = row {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
+        row.is_some()
     }
 }
 

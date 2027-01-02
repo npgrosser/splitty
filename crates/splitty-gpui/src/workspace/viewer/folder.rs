@@ -543,7 +543,7 @@ impl Workspace {
         parent(file).map(str::to_owned)
     }
 
-    fn folder_owner(&self, key: &PaneKey) -> Option<(ScreenKey, SourceToken)> {
+    pub(super) fn folder_owner(&self, key: &PaneKey) -> Option<(ScreenKey, SourceToken)> {
         let model = self.selected_model()?;
         let entry = self.viewers.get(key)?;
         let source = entry.source;

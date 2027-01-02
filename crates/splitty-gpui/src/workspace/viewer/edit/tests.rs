@@ -96,6 +96,7 @@ impl Desk<'_> {
             self.update(|view, window, cx| {
                 view.sync_viewers(cx);
                 view.sync_edits(window, cx);
+                view.reach_edited_place(window, cx);
             });
             while let Ok(command) = self.sent.try_recv() {
                 self.answers(&command);
@@ -287,6 +288,96 @@ fn a_file_is_changed_and_saved_on_the_users_command_alone() {
         desk.clicks("viewer-edit");
         assert_eq!(desk.text().unwrap(), "# one\ntwo\n");
     });
+}
+
+/// viewer-panes, Opening A File At A Place: the editor stays, and its cursor
+/// goes to the line.
+#[test]
+fn a_link_to_a_line_moves_the_cursor_of_a_text_that_is_edited() {
+    let text = "a line\n".repeat(400);
+    with_file(PATH, text.as_bytes(), true, |desk| {
+        desk.clicks("viewer-edit");
+        desk.update(|view, _, cx| {
+            let key = view.selected_model().unwrap().pane_key("p1");
+            view.show_place(
+                &key,
+                splitty_client_core::external_links::Place::Lines(300, 310),
+                cx,
+            )
+        });
+        desk.goes_on();
+        desk.update(|view, _, cx| {
+            assert!(view.awaited_place.is_none());
+            let field = view.edits.panes.values().next().unwrap().field.read(cx);
+            assert_eq!(field.cursor_position().line, 299);
+            let rows = field.visible_row_range().unwrap();
+            assert!(rows.contains(&299), "{rows:?}");
+        });
+        desk.types("x");
+        assert!(desk.text().unwrap().contains("xa line"));
+    });
+}
+
+/// A heading is where it is in the text that is not saved yet, and the cursor
+/// stays while the pane is behind another one.
+#[test]
+fn a_link_moves_the_cursor_in_the_text_as_it_is_and_in_sight_only() {
+    use splitty_client_core::external_links::Place;
+    with_file(
+        "/w/notes.md",
+        b"one\n\n## The goal\n\ntwo\n",
+        true,
+        |desk| {
+            desk.clicks("viewer-edit");
+            for _ in 0..3 {
+                desk.presses("enter");
+            }
+            let leads_to = |desk: &mut Desk, place: Place| {
+                desk.update(|view, _, cx| {
+                    let key = view.selected_model().unwrap().pane_key("p1");
+                    view.show_place(&key, place, cx)
+                })
+            };
+            let cursor = |desk: &mut Desk| {
+                desk.goes_on();
+                desk.update(|view, _, cx| {
+                    let edit = view.edits.panes.values().next().unwrap();
+                    edit.field.read(cx).cursor_position().line as usize
+                })
+            };
+            let text = desk.text().unwrap();
+            let goal = text.lines().position(|line| line == "## The goal").unwrap();
+            assert_eq!(goal, 5, "{text:?}");
+            leads_to(desk, Place::Heading("the-goal".into()));
+            assert_eq!(cursor(desk), goal);
+
+            let front = |desk: &mut Desk, pane: &str, revision: u64| {
+                let mut shown = screen(revision, &[("p1", "/w/notes.md"), ("p2", "/w/b.txt")]);
+                shown["screen"]["root"]["children"][1]["paneIds"] = serde_json::json!(["p1", "p2"]);
+                desk.update(|view, _, _| {
+                    let source = view.selected_model().unwrap().source_token();
+                    let model = view.model.as_mut().unwrap();
+                    let mut local = model.source_mut(source.source_id()).unwrap();
+                    let connection = source.connection_id();
+                    local.apply_snapshot(connection, &shown).unwrap();
+                    local.select_tab(pane);
+                });
+            };
+            front(desk, "p2", 4);
+            leads_to(desk, Place::Lines(2, 2));
+            assert_eq!(cursor(desk), goal, "it is out of sight");
+            front(desk, "p1", 5);
+            assert_eq!(cursor(desk), 1);
+            front(desk, "p2", 6);
+            leads_to(desk, Place::Lines(4, 4));
+            assert_eq!(cursor(desk), 1);
+            desk.window
+                .executor()
+                .advance_clock(ANSWER_TIMEOUT + REREAD);
+            front(desk, "p1", 7);
+            assert_eq!(cursor(desk), 1, "it took too long");
+        },
+    );
 }
 
 #[test]
