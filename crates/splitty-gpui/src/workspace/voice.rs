@@ -4,6 +4,7 @@
 mod acts;
 mod assistant_page;
 mod dictation;
+mod files;
 mod key;
 mod layout;
 mod library;

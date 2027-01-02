@@ -1,6 +1,7 @@
 //! Moving entries of a folder, and taking it back. Nothing is replaced by
 //! either, so a notice is enough where others would ask first.
 use super::*;
+use crate::workspace::recent::Machine;
 use splitty_client_core::document::entries::{split, Action as Arrange, Outcome, Step, MAX_MOVED};
 use splitty_client_core::document::FolderAsk;
 use splitty_client_core::transfers::{reason, Link};
@@ -30,6 +31,34 @@ fn followed(path: &str, done: &[Step]) -> Option<String> {
         let is_it = rest.is_empty() || rest.starts_with('/');
         is_it.then(|| format!("{}{rest}", step.to))
     })
+}
+
+/// Where entries are arranged. The connection can be gone by the end.
+pub(super) struct At {
+    key: PaneKey,
+    source: SourceToken,
+    machine: Machine,
+}
+
+/// What takes the last move or new name back.
+pub(super) struct Undo {
+    /// The explorer that it was done in.
+    key: PaneKey,
+    machine: Machine,
+    actions: Vec<Arrange>,
+}
+
+/// What has become of it, in a sentence where that does not show by itself.
+/// The error also says what has happened before.
+pub(in crate::workspace) type Told = Result<Option<String>, String>;
+
+/// What moves these entries into `directory`.
+pub(in crate::workspace) fn into_folder(entries: &[String], directory: &str) -> Vec<Arrange> {
+    let parts = entries.chunks(MAX_MOVED).map(|part| Arrange::Move {
+        entries: part.to_vec(),
+        directory: directory.to_owned(),
+    });
+    parts.collect()
 }
 
 /// What undoes these steps.
@@ -147,25 +176,48 @@ impl Workspace {
         directory: String,
         cx: &mut Context<Self>,
     ) {
-        let parts = entries.chunks(MAX_MOVED).map(|part| Arrange::Move {
-            entries: part.to_vec(),
-            directory: directory.clone(),
-        });
-        self.arrange_all(key, parts.collect(), false, cx);
+        self.arrange(key, into_folder(&entries, &directory), cx)
+            .detach();
+    }
+
+    /// Where the explorer `key` arranges entries now.
+    pub(super) fn arranges_at(&self, key: &PaneKey) -> Option<At> {
+        let source = self.viewers.get(key)?.source;
+        Some(At {
+            key: key.clone(),
+            source,
+            machine: self.machine_of(source.source_id())?,
+        })
     }
 
     /// Carry out `actions` one after the other, and say what has become of it.
+    /// Whoever waits for the end hears the same.
+    pub(super) fn arrange(
+        &mut self,
+        key: &PaneKey,
+        actions: Vec<Arrange>,
+        cx: &mut Context<Self>,
+    ) -> Task<Told> {
+        let failure = match actions.as_slice() {
+            [Arrange::Rename { .. }] => "The new name was not taken",
+            [Arrange::CreateFolder { .. }] => "The folder was not made",
+            _ => "Not everything was moved",
+        };
+        self.arrange_all(key, actions, failure, None, cx)
+    }
+
+    /// `undone` is what this takes back.
     fn arrange_all(
         &mut self,
         key: &PaneKey,
         actions: Vec<Arrange>,
-        is_undo: bool,
+        failure: &'static str,
+        undone: Option<Undo>,
         cx: &mut Context<Self>,
-    ) {
-        let Some(link) = self.folder_link(key, cx) else {
-            return;
+    ) -> Task<Told> {
+        let Some((at, link)) = self.arranges_at(key).zip(self.folder_link(key, cx)) else {
+            return Task::ready(Err(reason("disconnected").into()));
         };
-        let (key, source) = (key.clone(), self.viewers[key].source);
         cx.spawn(async move |this, cx| {
             let mut all = Outcome::default();
             let mut stopped = None;
@@ -181,11 +233,12 @@ impl Workspace {
                     }
                 }
             }
-            let _ = this.update(cx, |this, cx| {
-                this.follow_moves(&key, &all.done, cx);
-                if !is_undo {
-                    this.note_arranged(source, &key, says(&all.done), undo_of(&all.done), cx);
+            let told = this.update(cx, |this, cx| {
+                if all.done.is_empty() {
+                    // It can still be taken back once nothing is in the way.
+                    this.explorers.undo = this.explorers.undo.take().or(undone);
                 }
+                this.arranged(&at, &all.done, cx);
                 let failed = all
                     .failed
                     .iter()
@@ -194,44 +247,58 @@ impl Workspace {
                     Some(code) => reason(&code).to_owned(),
                     None => says_failed(failed),
                 };
-                if !why.is_empty() {
-                    let title = match is_undo {
-                        true => "Not everything was moved back",
-                        false => "Not everything was moved",
-                    };
-                    this.note_unmoved(source, title, why, cx);
+                let done = says(&all.done);
+                if why.is_empty() {
+                    return Ok(done);
                 }
+                this.note_unmoved(at.source, failure, why.clone(), cx);
+                Err([done, Some(why)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(". "))
             });
+            told.unwrap_or_else(|_| Err(reason("disconnected").into()))
         })
-        .detach();
     }
 
-    /// Undo what a notice tells of. Where its explorer has gone, another one of
-    /// the same machine will do.
-    pub(in crate::workspace) fn undo_arranged(
+    /// Take the last move or new name back. Where its explorer has gone, another
+    /// one of the same machine will do. The error is for the user.
+    pub(in crate::workspace) fn undo_move(
         &mut self,
-        key: &PaneKey,
-        undo: Vec<Arrange>,
         cx: &mut Context<Self>,
-    ) {
-        let mut others = self.explorers_beside(key).into_iter();
-        let pane = others.find(|key| self.folder_link(key, cx).is_some());
-        match pane {
-            Some(key) => self.arrange_all(&key, undo, true, cx),
-            None => {
-                self.status = "Open the folder again to undo this".into();
-                cx.notify();
-            }
-        }
+    ) -> Result<Task<Told>, &'static str> {
+        let undo = self.explorers.undo.as_ref();
+        let undo = undo.ok_or("Nothing was moved or renamed in this window")?;
+        let explorers = self.viewers.iter().filter(|(key, entry)| {
+            entry.folder.is_some()
+                && self.machine_of(key.source_id()).as_ref() == Some(&undo.machine)
+                && self.folder_link(key, cx).is_some()
+        });
+        let key = explorers
+            .map(|(key, _)| key)
+            .min_by_key(|key| **key != undo.key)
+            .cloned();
+        let key = key.ok_or("Open the folder again to undo this")?;
+        let undo = self.explorers.undo.take().expect("just seen");
+        self.forget_arranged(cx);
+        let failure = "Not everything was moved back";
+        Ok(self.arrange_all(&key, undo.actions.clone(), failure, Some(undo), cx))
     }
 
-    /// One entry has got another name, or a folder is there.
-    pub(super) fn arranged(&mut self, key: &PaneKey, outcome: &Outcome, cx: &mut Context<Self>) {
-        let Some(source) = self.viewers.get(key).map(|entry| entry.source) else {
-            return;
-        };
-        self.follow_moves(key, &outcome.done, cx);
-        self.note_arranged(source, key, says(&outcome.done), undo_of(&outcome.done), cx);
+    /// These entries are somewhere else by now, or new. What takes that back is
+    /// kept.
+    pub(super) fn arranged(&mut self, at: &At, done: &[Step], cx: &mut Context<Self>) {
+        self.follow_moves(&at.key, done, cx);
+        let actions = undo_of(done);
+        if !actions.is_empty() {
+            self.explorers.undo = Some(Undo {
+                key: at.key.clone(),
+                machine: at.machine.clone(),
+                actions,
+            });
+        }
+        self.note_arranged(at.source, says(done), cx);
     }
 
     /// The explorers of the machine that `key` shows, with this one.

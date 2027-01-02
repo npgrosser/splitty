@@ -904,5 +904,10 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **CWB-3** The marks of the explorer begin at the last commit, also on a branch, until the user chooses otherwise. Alternative: where the branch began, which marks whatever it has ever touched.
   - **CWB-4** The ticks of seen files stay in the window's memory. Alternative: in the record of the pane, for all windows and after a restart.
 
+- 2027-01-02, explorer-commands EXC-1 (provisional, tbd). Without an explorer in focus, a command for files acts in the only one in view. The alternative is to ask for a click into it each time, since the palette is mostly opened from a terminal.
+- 2027-01-02, explorer-commands EXC-2 (provisional, tbd). The commands for files are in the palette at any time and say why where they cannot be carried out. The alternative is to list them only with an explorer in view.
+- 2027-01-02, explorer-commands EXC-3 (provisional, tbd). None of them has a default key. The alternative is F2 and others for the whole window, which programs in a terminal use as well.
+- 2027-01-02, assistant H29 (provisional, tbd). The assistant moves, renames and downloads files only in an open file explorer, and the user chooses what is uploaded. It is told a few names of what is chosen there. The alternatives are calls with any path on any computer, and telling it only how many are chosen.
+
 - 2027-01-02, recent-tabs RT-1 (provisional, tbd). *Recent Tabs* has Alt+E, on macOS ⌘E, and *Focus Drawer* moves to Alt+Shift+E and ⇧⌘E. The alternative is to leave *Focus Drawer* where it is and to give the tabs another key or none.
 - 2027-01-02, recent-tabs RT-2 (provisional, tbd). The order of the tabs and the files that were shown are forgotten when the application ends. The alternative is to keep the files of each machine in the configuration directory, with a way to clear them.

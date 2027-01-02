@@ -20,6 +20,8 @@ const ACTIVITY_NOTICE: Duration = Duration::from_secs(5);
 const COPIED_NOTICE: Duration = Duration::from_secs(3);
 /// The card that tells of a screenshot.
 const SCREENSHOT: &str = "screenshot";
+/// The card that tells what has moved in an explorer.
+const ARRANGED: &str = "arranged";
 const MAX_NOTICES: usize = 6;
 /// Offers asked or read at once, across every connection of this window.
 const MAX_SHOWN_OFFERS: usize = 3;
@@ -149,11 +151,8 @@ enum NoticeKind {
         path: std::path::PathBuf,
     },
     Copied,
-    /// Entries of an explorer have moved. These actions undo it.
-    Arranged {
-        pane: PaneKey,
-        undo: Vec<splitty_client_core::document::entries::Action>,
-    },
+    /// Entries of an explorer have moved. It is the last time that they did.
+    Arranged,
     /// Dropped files wait for the user's Send.
     Drop {
         request_id: Uuid,
@@ -232,7 +231,7 @@ impl Workspace {
                             notice.kind,
                             NoticeKind::Saved { .. }
                                 | NoticeKind::Copied
-                                | NoticeKind::Arranged { .. }
+                                | NoticeKind::Arranged
                                 | NoticeKind::Failed
                                 | NoticeKind::Activity { .. }
                         )
@@ -366,26 +365,26 @@ impl Workspace {
     pub(super) fn note_arranged(
         &mut self,
         source: SourceToken,
-        pane: &PaneKey,
         title: Option<String>,
-        undo: Vec<splitty_client_core::document::entries::Action>,
         cx: &mut Context<Self>,
     ) {
         let Some(title) = title else {
             return;
         };
         let notice = FileNotice {
-            key: "arranged".into(),
+            key: ARRANGED.into(),
             source,
             title: title.into(),
             detail: "".into(),
-            kind: NoticeKind::Arranged {
-                pane: pane.clone(),
-                undo,
-            },
+            kind: NoticeKind::Arranged,
             until: Some(Instant::now() + SAVED_NOTICE),
         };
         self.set_file_notice(notice, cx);
+    }
+
+    /// What the notice tells of is being taken back.
+    pub(super) fn forget_arranged(&mut self, cx: &mut Context<Self>) {
+        self.drop_file_notice(ARRANGED, cx);
     }
 
     /// An explorer is done with something that does not show by itself.
@@ -672,7 +671,7 @@ impl Workspace {
                 NoticeKind::Storing { .. }
                 | NoticeKind::Saved { .. }
                 | NoticeKind::Copied
-                | NoticeKind::Arranged { .. }
+                | NoticeKind::Arranged
                 | NoticeKind::Failed
                 | NoticeKind::Activity { .. } => {}
             }
@@ -1439,17 +1438,13 @@ impl Workspace {
                     ));
                 }
                 NoticeKind::Copied => {}
-                NoticeKind::Arranged { pane, undo } => {
-                    let (pane, undo, undo_key) = (pane.clone(), undo.clone(), key.clone());
+                NoticeKind::Arranged => {
                     actions = actions.child(self.notice_button(
                         format!("{key}-undo").into(),
                         "Undo",
                         false,
                         cx,
-                        move |this, _, cx| {
-                            this.drop_file_notice(&undo_key, cx);
-                            this.undo_arranged(&pane, undo.clone(), cx);
-                        },
+                        |this, window, cx| this.run_command(KeyCommand::UndoMove, window, cx),
                     ));
                 }
                 NoticeKind::Activity { screen, pane } => {

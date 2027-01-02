@@ -11,7 +11,7 @@ use gpui_kit::component::progress::Progress as Bar;
 use gpui_kit::PathPromptOptions;
 use splitty_client_core::capability;
 use splitty_client_core::transfers::{
-    chosen, download, look, reason, upload, Chosen, Decision, Downloaded, Link, Progress, Uploaded,
+    self, chosen, look, reason, upload, Chosen, Decision, Downloaded, Link, Progress, Uploaded,
     Wanted,
 };
 use std::future::Future;
@@ -262,9 +262,6 @@ impl Workspace {
 
     /// Save what is chosen in the download folder of this computer.
     pub(super) fn download_entries(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
-        let Some(link) = self.folder_link(key, cx) else {
-            return;
-        };
         let Some(folder) = self.viewers.get(key).and_then(|it| it.folder.as_deref()) else {
             return;
         };
@@ -288,6 +285,20 @@ impl Workspace {
             return;
         }
         let others = u64::try_from(marked.len() - wanted.len()).unwrap_or(u64::MAX);
+        self.download(key, wanted, others, cx);
+    }
+
+    /// The same for entries of any folder there. So many `others` are left out.
+    pub(super) fn download(
+        &mut self,
+        key: &PaneKey,
+        wanted: Vec<Wanted>,
+        others: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(link) = self.folder_link(key, cx) else {
+            return;
+        };
         let what = count(wanted.iter().map(|it| it.name.as_str()), "items");
         let source = self.viewers[key].source;
         let lane = self.explorers.lanes.of(key.source_id(), false);
@@ -298,7 +309,7 @@ impl Workspace {
             let job = cx.background_spawn(async move {
                 let _turn = lane.lock().await;
                 let into = into().map_err(|_| "not_found".to_owned())?;
-                download(&link, &wanted, &into, &report).await
+                transfers::download(&link, &wanted, &into, &report).await
             });
             let result = watched(&this, &pane, id, job, progress, cx).await;
             let _ = this.update(cx, |this, cx| {

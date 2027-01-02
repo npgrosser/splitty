@@ -23,6 +23,16 @@ fn terminal(title: &str, is_busy: bool) -> Content {
     }
 }
 
+/// An explorer in which the user has chosen these.
+fn explorer(chosen: &[&str]) -> Content {
+    Content::Explorer {
+        directory: "~/code/shop".into(),
+        chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
+        more: 0,
+        only_changed: false,
+    }
+}
+
 /// Two screens here and one on a host. The first one is in view. The library
 /// has one template.
 fn scene() -> Scene {
@@ -114,6 +124,37 @@ skill "mail": "Read my mail"
 settings now: appearance.fontSize "14"
 "#;
     assert_eq!(text, expected);
+}
+
+#[test]
+fn the_list_tells_what_is_chosen_in_an_explorer() {
+    let mut scene = scene();
+    for (more, only_changed, expected) in [
+        (
+            0,
+            false,
+            "the user has chosen \"a.md\" \"my notes\" (visible)",
+        ),
+        (
+            7,
+            true,
+            "lists only changed files, the user has chosen \"a.md\" \"my notes\" and 7 more (visible)",
+        ),
+    ] {
+        scene.screens[0].panes[1].content = Content::Explorer {
+            directory: "~/code/shop".into(),
+            chosen: vec!["a.md".into(), "my notes".into()],
+            more,
+            only_changed,
+        };
+        let text = listed(&scene, &mut Ids::default());
+        let line = format!("  pane p2 file explorer in \"~/code/shop\", {expected}");
+        assert!(text.lines().any(|found| found == line), "{line} in {text}");
+    }
+    scene.screens[0].panes[1].content = explorer(&[]);
+    let text = listed(&scene, &mut Ids::default());
+    let line = "  pane p2 file explorer in \"~/code/shop\" (visible)";
+    assert!(text.lines().any(|found| found == line), "{text}");
 }
 
 #[test]
@@ -386,7 +427,16 @@ fn what_is_shown_noted_and_set_is_checked() {
         pane: pane.clone(),
         what,
     };
-    assert_eq!(view("changes"), Ok(shown(View::Changes)));
+    assert_eq!(view("changes"), Ok(shown(View::Changes(None))));
+    for (against, expected) in [
+        (" ", None),
+        (" main ", Some("main")),
+        ("HEAD", Some("HEAD")),
+    ] {
+        let arguments = json!({"pane": "p3", "what": "changes", "against": against});
+        let changes = View::Changes(expected.map(str::to_owned));
+        assert_eq!(act("view", arguments), Ok(shown(changes)), "{against}");
+    }
     let file = View::File("src/main.rs".into());
     assert_eq!(view(" src/main.rs "), Ok(shown(file)));
     let page = view("http://localhost:3000/a");
@@ -423,6 +473,90 @@ fn what_is_shown_noted_and_set_is_checked() {
     for name in ["note", "copy"] {
         assert!(act(name, json!({"pane": "p3", "text": "\u{1b} "})).is_err());
     }
+}
+
+/// assistant, A Fixed Set Of Actions (Files that the user names, Files that the
+/// user has chosen).
+#[test]
+fn files_are_moved_and_loaded_in_an_explorer_only() {
+    let mut scene = scene();
+    let ids = described(&scene);
+    let pane = scene.screens[0].panes[1].key.clone();
+    let with = |scene: &Scene, name: &str, arguments: Value| act(name, &arguments, scene, &ids);
+    let moves = |paths: Value| json!({"pane": "p2", "paths": paths, "folder": "docs"});
+    let refused = with(&scene, "move_files", moves(json!(["a.md"]))).unwrap_err();
+    assert!(refused.contains("no file explorer"), "{refused}");
+    scene.screens[0].panes[1].content = explorer(&[]);
+
+    let does = |what: Files| {
+        let pane = pane.clone();
+        Ok(Action::Files { pane, what })
+    };
+    let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect();
+    let call = |name: &str, arguments: Value| with(&scene, name, arguments);
+    let moved = Files::Move {
+        paths: paths(&["a.md", "my notes"]),
+        folder: "docs".into(),
+    };
+    let both = json!([" a.md ", "my notes"]);
+    assert_eq!(call("move_files", moves(both)), does(moved));
+    let load = |paths: Value| json!({"pane": "p2", "paths": paths});
+    let src = Files::Download(paths(&["../src"]));
+    assert_eq!(call("download", load(json!(["../src"]))), does(src));
+    let rename = |path: &str, name: &str| json!({"pane": "p2", "path": path, "name": name});
+    let renamed = Files::Rename {
+        path: "docs/a.md".into(),
+        name: "b.md".into(),
+    };
+    assert_eq!(
+        call("rename_file", rename("docs/a.md", "b.md")),
+        does(renamed)
+    );
+    let folder = Files::NewFolder("docs/new".into());
+    assert_eq!(
+        call("new_folder", rename("docs/new", "")),
+        does(folder.clone())
+    );
+
+    for (name, arguments, why) in [
+        ("rename_file", rename("a.md", "docs/a.md"), "no /"),
+        ("rename_file", rename("a.md", " "), "empty"),
+        ("rename_file", rename("", "b.md"), "empty"),
+        ("new_folder", rename("a\nb", ""), "one line"),
+        ("move_files", moves(json!(["a.md", ""])), "empty"),
+        ("move_files", moves(json!([])), "Nothing is chosen"),
+        ("download", load(json!([])), "Nothing is chosen"),
+        ("download", load(json!(vec!["a.md"; 21])), "At most 20"),
+    ] {
+        let refused = call(name, arguments.clone()).unwrap_err();
+        assert!(refused.contains(why), "{name} {arguments}: {refused}");
+    }
+    // What the user has chosen there needs no name.
+    let mut chosen = scene.clone();
+    chosen.screens[0].panes[1].content = explorer(&["a.md"]);
+    let those = with(&chosen, "download", load(json!([])));
+    assert_eq!(those, does(Files::Download(Vec::new())));
+
+    // Nothing of it happens out of sight, and a judge hears all of it.
+    let action = does(folder).unwrap();
+    assert_eq!(action.place(), Some(Target::Pane(pane.clone())));
+    let hears = |action: Action, scene: &Scene| {
+        let Gate::Judge(deed) = action.gate(scene, false) else {
+            panic!("{action:?}");
+        };
+        let (_, text, _) = question(&["mach das".into()], &deed, None);
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let told = hears(those.unwrap(), &chosen);
+    assert_eq!(told["action"], "download what is chosen there");
+    let place =
+        "file explorer in \"~/code/shop\", the user has chosen \"a.md\", in screen \"web\" \
+                 on this computer";
+    assert_eq!(told["place"], place);
+    let many: Vec<_> = (0..20).map(|n| format!("{n}.md")).collect();
+    let all = call("move_files", moves(json!(many))).unwrap();
+    let told = hears(all, &scene)["action"].to_string();
+    assert!(many.iter().all(|name| told.contains(name)), "{told}");
 }
 
 #[test]
@@ -516,9 +650,13 @@ fn keys_are_for_a_program_that_takes_them() {
 fn what_could_do_harm_waits_and_the_rest_begins() {
     let scene = scene();
     let ids = described(&scene);
+    let mut folder = scene.clone();
+    folder.screens[2].panes[0].content = explorer(&[]);
     let gate = |name: &str, arguments: Value, asks_always: bool| {
-        let action = act(name, &arguments, &scene, &ids).unwrap();
-        match action.gate(&scene, asks_always) {
+        let has_files = ["new_folder", "rename_file", "move_files", "download"].contains(&name);
+        let scene = if has_files { &folder } else { &scene };
+        let action = act(name, &arguments, scene, &ids).unwrap();
+        match action.gate(scene, asks_always) {
             Gate::Open => "open",
             Gate::Judge(_) => "judge",
             Gate::Ask(_) => "ask",
@@ -532,6 +670,7 @@ fn what_could_do_harm_waits_and_the_rest_begins() {
     let template = || json!({"name": "Monitoring", "host": "local"});
     let save = |name: &str| json!({"screen": "s1", "name": name, "replace": true});
     let view = |what: &str| json!({"pane": "p3", "what": what});
+    let files = || json!({"pane": "p4", "paths": ["a"], "folder": "b", "path": "a", "name": "b"});
     for (name, arguments, expected, always) in [
         ("message", message(), "judge", "ask"),
         ("open_screen", screen(&["htop", "codex"]), "open", "ask"),
@@ -580,10 +719,22 @@ fn what_could_do_harm_waits_and_the_rest_begins() {
             "ask",
         ),
         ("command", json!({"name": "Copy"}), "open", "ask"),
+        // The user has chosen nothing yet, and goes on there.
+        ("command", json!({"name": "Upload Files…"}), "open", "open"),
+        (
+            "command",
+            json!({"name": "Undo Move or Rename"}),
+            "judge",
+            "ask",
+        ),
         ("open_template", template(), "open", "ask"),
         ("save_template", save("Dev"), "open", "open"),
         ("save_template", save("Monitoring"), "ask", "ask"),
         ("view", view("changes"), "open", "open"),
+        ("new_folder", files(), "judge", "ask"),
+        ("rename_file", files(), "judge", "ask"),
+        ("move_files", files(), "judge", "ask"),
+        ("download", files(), "judge", "ask"),
         // The address can carry away what was read or tell a service to do
         // something, and so can a text that the user pastes somewhere.
         ("view", view("https://example.test/?q=1"), "judge", "ask"),
@@ -923,7 +1074,24 @@ fn commands_that_type_or_end_the_application_are_not_offered() {
     // It may ask more often when it is told to, and never less.
     assert!(run("Assistant: Review Messages").is_ok());
     for name in [
+        "New File…",
+        "Upload Files…",
+        "Upload Folder…",
+        "Undo Move or Rename",
+        "Toggle Changed Files Only",
+        "Recent Files",
+    ] {
+        assert!(run(name).is_ok(), "{name}");
+    }
+    for name in [
         "Paste",
+        // These have a call that says more.
+        "File Explorer",
+        "New Folder…",
+        "Rename File or Folder…",
+        "Download",
+        "Review Changes",
+        "Compare with Branch or Worktree…",
         "Quit",
         "Close Window",
         "Dictate",
@@ -986,7 +1154,8 @@ fn only_a_plain_yes_or_no_is_a_reply() {
 
 #[test]
 fn every_tool_is_an_action() {
-    let scene = scene();
+    let mut scene = scene();
+    scene.screens[0].panes[1].content = explorer(&[]);
     let ids = described(&scene);
     let arguments = json!({
         "target": "s2", "pane": "p3", "screen": "s2", "text": "hi", "name": "x",
@@ -994,7 +1163,7 @@ fn every_tool_is_an_action() {
         "folder": "", "keys": ["enter"], "goal": "Los", "last": true, "state": "reached",
         "say": "", "question": "Wo?", "replace": false, "what": "p3", "to": "new",
         "side": "tab", "seconds": 1, "value": "14", "of": "window", "picture": "p3",
-        "description": "When they say hi",
+        "description": "When they say hi", "paths": ["a.md"], "path": "a.md", "against": "",
     });
     for tool in tools(true).as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
@@ -1007,6 +1176,11 @@ fn every_tool_is_an_action() {
             "open_template" => arguments["name"] = "Monitoring".into(),
             "disconnect" => arguments["host"] = "devbox".into(),
             "skill" => arguments["name"] = "mail".into(),
+            "download" | "new_folder" | "rename_file" => arguments["pane"] = "p2".into(),
+            "move_files" => {
+                arguments["pane"] = "p2".into();
+                arguments["folder"] = "docs".into();
+            }
             _ => {}
         }
         let wish = Wish::from_call(name, &arguments, &scene, &ids);
@@ -1040,6 +1214,10 @@ fn a_question_names_its_pane_as_the_user_knows_it() {
     assert_eq!(scene.place_of(&key(2, 0)), "ship · devbox");
     scene.screens[1].name = "Slow test run".into();
     assert_eq!(name(&scene, 1, 0), "Codex · Slow test run");
+    scene.screens[0].panes[1].content = explorer(&["a.md"]);
+    assert_eq!(name(&scene, 0, 1), "File Explorer · shop · web");
+    let folder = scene.screens[0].panes[1].key.clone();
+    assert_eq!(scene.who(&folder), "the file explorer");
 }
 
 #[test]

@@ -1,17 +1,22 @@
 //! What the assistant changes about the window itself: where panes and Screens
 //! are, and what is shown beside the terminals.
-use super::acts::{failed, CameTo, Done, GONE, SETTLES};
+use super::acts::{failed, CameTo, Done, Ends, GONE, SETTLES};
 use super::names::Known;
 use super::*;
 use crate::workspace::hosts::{HostAction, HostGroupTarget};
-use crate::workspace::transfer::pane_cwd;
+use crate::workspace::viewer::{no_branches, Start};
 use splitty_client_core::assistant::{Place, View};
-use splitty_client_core::external_links::{named_file, LinkedFile};
+use splitty_client_core::external_links::{named_file, path_from, LinkedFile};
+use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
+use splitty_client_core::workspace::diff::LAST_COMMIT;
 use splitty_client_core::workspace::PaneKey;
 use std::collections::HashSet;
 
 /// So often is looked whether something has come.
 const AGAIN: Duration = Duration::from_millis(80);
+/// So many branches are named where the one that was wanted is not there.
+const MAX_NAMED: usize = 30;
+const NO_CHANGES: &str = "Nothing has opened. There may be no changes, or no repository of Git";
 
 /// The file or folder on the computer of a pane that works in `folder`.
 fn located(path: &str, folder: Option<&str>) -> Option<LinkedFile> {
@@ -24,6 +29,56 @@ fn located(path: &str, folder: Option<&str>) -> Option<LinkedFile> {
         path: path.to_owned(),
         place: None,
     })
+}
+
+fn last_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What a comparison begins with that somebody calls so who is in `folder`: a
+/// branch, also without what stands before its last `/`, or the folder of another
+/// worktree. The error names those that are there.
+fn start_called(name: &str, folder: &str, found: &Choices) -> Result<Start, String> {
+    let branches = || found.branches.iter();
+    // That of a remote is no second one.
+    let is_copy = |branch: &String| {
+        let is_of = |other: &String| {
+            let remote = branch.strip_suffix(other.as_str());
+            remote.is_some_and(|remote| remote.ends_with('/'))
+        };
+        branches().any(is_of)
+    };
+    let is_last = |path: &str| last_part(path).eq_ignore_ascii_case(name);
+    let alike: Vec<_> = branches()
+        .filter(|it| it.eq_ignore_ascii_case(name))
+        .collect();
+    let short: Vec<_> = branches()
+        .filter(|it| is_last(it) && !is_copy(it))
+        .collect();
+    let path = path_from(name, folder);
+    let worktrees = || found.worktrees.iter().map(|worktree| &worktree.path);
+    let there: Vec<_> = worktrees()
+        .filter(|it| path.as_ref() == Some(it) || is_last(it))
+        .collect();
+    let exact: Vec<_> = branches().filter(|it| *it == name).collect();
+    match (&*exact, &*alike, &*short, &*there) {
+        ([branch, ..], ..) | (_, [branch], ..) | (_, [], [branch], _) => {
+            Ok(Start::Branch(Some(branch.to_string())))
+        }
+        (_, [], [], [worktree]) => Ok(Start::Worktree(worktree.to_string())),
+        _ => {
+            let named = branches().map(String::as_str).take(MAX_NAMED);
+            let mut known = named.collect::<Vec<_>>().join(", ");
+            let worktrees = worktrees().map(|path| last_part(path)).take(MAX_NAMED);
+            let worktrees = worktrees.collect::<Vec<_>>().join(", ");
+            if !worktrees.is_empty() {
+                known += &format!(". Other worktrees: {worktrees}");
+            }
+            Err(format!(
+                "It is not clear which branch {name} is. There are: {known}"
+            ))
+        }
+    }
 }
 
 impl Workspace {
@@ -45,9 +100,9 @@ impl Workspace {
         why: &'static str,
         is_done: impl Fn(&Self) -> bool + 'static,
         cx: &mut Context<Self>,
-    ) -> Done {
+    ) -> Ends {
         let since = cx.background_executor().now();
-        Done::Later(cx.spawn(async move |this, cx| loop {
+        cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(AGAIN).await;
             let waited = cx.background_executor().now().duration_since(since);
             let is_done = this.read_with(cx, |this, _| is_done(this));
@@ -57,7 +112,35 @@ impl Workspace {
                 Ok(false) if waited >= SETTLES => return Err(why.into()),
                 Ok(false) => {}
             }
-        }))
+        })
+    }
+
+    /// Wait until a pane has come to a Screen beside those that were there
+    /// `before`, and knows what it shows. `why` is the answer if none does.
+    fn pane_comes(
+        &self,
+        screen: ScreenKey,
+        before: HashSet<PaneKey>,
+        why: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Ends {
+        let (on, known) = (screen.clone(), before.clone());
+        let is_open = move |this: &Self| !this.panes_on(&on).is_subset(&known);
+        let opens = self.comes_true(why, is_open, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opens.await?;
+            let is_read = move |this: &Self| {
+                let now = this.panes_on(&screen);
+                let mut new = now.difference(&before);
+                new.all(|pane| this.has_been_read(pane))
+            };
+            // It is there all the same where that takes longer.
+            let reads = this.update(cx, |this, cx| this.comes_true("", is_read, cx));
+            if let Ok(reads) = reads {
+                let _ = reads.await;
+            }
+            Ok(opened)
+        })
     }
 
     /// Show something in a pane of its own.
@@ -70,24 +153,29 @@ impl Workspace {
         const NO_TERMINAL: &str = "It has no terminal. Take another pane on that computer";
         let screen = self.screen_of(pane).ok_or(GONE)?;
         let before = self.panes_on(&screen);
-        let model = self.model_for_source(pane.source_id()).ok_or(GONE)?;
-        let route = model.terminal_token(pane.pane_id()).ok_or(NO_TERMINAL)?;
-        let folder = pane_cwd(model, pane.pane_id());
+        let source = self.execution_token(pane.source_id());
+        let source = source.ok_or("Its host is not connected")?;
         let why = match what {
-            View::Changes => {
-                if !self.review_changes(route.source_token(), &screen, pane.pane_id(), cx) {
+            View::Changes(None) => {
+                if !self.review_changes(source, &screen, pane.pane_id(), cx) {
                     return Err(self.status.clone());
                 }
-                "Nothing has opened. There may be no changes, or no repository of Git"
+                NO_CHANGES
+            }
+            View::Changes(Some(from)) => {
+                return self.compare_beside(pane, source, screen, from, cx);
             }
             View::File(path) => {
+                let folder = self.folder_of(pane, cx);
                 let locate = |folder: Option<&str>| located(path, folder);
-                if !self.open_file(&route, folder, locate, cx) {
+                if !self.open_file(source, pane.pane_id(), folder, locate, cx) {
                     return Err("This path does not work there. Give the whole path".into());
                 }
                 "Nothing new has opened. There may be no such file, or it was open already"
             }
             View::Page(page) => {
+                let model = self.model_for_source(pane.source_id()).ok_or(GONE)?;
+                let route = model.terminal_token(pane.pane_id()).ok_or(NO_TERMINAL)?;
                 if !self.shows_pages(&route) {
                     return Err("Web pages cannot be shown in Splitty here".into());
                 }
@@ -95,8 +183,51 @@ impl Workspace {
                 "Nothing new has opened. The page may be open already"
             }
         };
-        let is_open = move |this: &Self| !this.panes_on(&screen).is_subset(&before);
-        Ok(self.comes_true(why, is_open, cx))
+        Ok(Done::Later(self.pane_comes(screen, before, why, cx)))
+    }
+
+    /// Show what has changed in the folder of a pane from the branch that
+    /// somebody calls so. Which ones there are, its computer knows.
+    fn compare_beside(
+        &mut self,
+        pane: &PaneKey,
+        source: SourceToken,
+        screen: ScreenKey,
+        from: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Done, String> {
+        if !self.compares_branches(pane) {
+            return Err("The Splitty on that computer is too old for this".into());
+        }
+        let folder = self.folder_of(pane, cx);
+        let folder = folder.ok_or("The working directory is not known")?;
+        let (reply, mut answer) = mpsc::channel(1);
+        let is_last_commit = from.eq_ignore_ascii_case(LAST_COMMIT);
+        if !is_last_commit {
+            let directory = folder.clone();
+            self.ask_checkout(source, CheckoutQuestion::Choices { directory, reply });
+        }
+        let (pane, from) = (pane.pane_id().to_owned(), from.to_owned());
+        Ok(Done::Later(cx.spawn(async move |this, cx| {
+            let start = match is_last_commit {
+                true => Start::Branch(Some(LAST_COMMIT.into())),
+                false => match answer.recv().await {
+                    Some(Ok(found)) => start_called(&from, &folder, &found)?,
+                    Some(Err(code)) => return Err(no_branches(&code).into()),
+                    None => return Err(no_branches("not_sent").into()),
+                },
+            };
+            let (directory, base) = match start {
+                Start::Branch(base) => (folder, base),
+                Start::Worktree(directory) => (directory, None),
+            };
+            let opens = this.update(cx, |this, cx| {
+                let before = this.panes_on(&screen);
+                this.review_folder(source, screen.screen_id(), &pane, directory, base, cx);
+                this.pane_comes(screen, before, NO_CHANGES, cx)
+            });
+            opens.map_err(|_| GONE)?.await
+        })))
     }
 
     pub(super) fn move_pane_to(
@@ -136,7 +267,7 @@ impl Workspace {
             let now = this.screen_of(&pane);
             this.pending_transfer.is_none() && now.is_some_and(|now| now != from)
         };
-        Ok(self.comes_true(STAYS, is_away, cx))
+        Ok(Done::Later(self.comes_true(STAYS, is_away, cx)))
     }
 
     /// Put a Screen before another one in the list, or at its end.
@@ -178,7 +309,58 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::located;
+    use super::{located, start_called, Start};
+    use splitty_client_core::native_workspace::{Choices, Worktree};
+
+    #[test]
+    fn a_branch_or_worktree_is_found_by_what_people_call_it() {
+        let worktree = |path: &str| Worktree {
+            path: path.into(),
+            branch: None,
+        };
+        let branches = [
+            "main",
+            "feat/login",
+            "origin/main",
+            "origin/feat/login",
+            "origin/old",
+            "fix/Login",
+            "fix/export",
+            "me/fix/export",
+        ];
+        let found = Choices {
+            branches: branches.map(Into::into).into(),
+            worktrees: vec![worktree("/home/me/trees/next"), worktree("/srv/export")],
+        };
+        let start = |name: &str| start_called(name, "/home/me/app", &found);
+        let branch = |name: &str| Ok(Start::Branch(Some(name.into())));
+        for (name, is) in [
+            ("main", "main"),
+            ("Main", "main"),
+            ("origin/main", "origin/main"),
+            ("FEAT/login", "feat/login"),
+            ("old", "origin/old"),
+            // The one of somebody else ends in the whole name.
+            ("export", "fix/export"),
+        ] {
+            assert_eq!(start(name), branch(is), "{name}");
+        }
+        for (name, path) in [
+            ("next", "/home/me/trees/next"),
+            ("../trees/next", "/home/me/trees/next"),
+            ("/srv/export", "/srv/export"),
+        ] {
+            assert_eq!(start(name), Ok(Start::Worktree(path.into())), "{name}");
+        }
+        // Two are called so.
+        for name in ["login", "gone", ""] {
+            let error = start(name).unwrap_err();
+            assert!(
+                error.contains("fix/Login, fix/export") && error.ends_with("next, export"),
+                "{name}: {error}"
+            );
+        }
+    }
 
     #[test]
     fn a_path_is_meant_from_the_folder_of_its_pane() {

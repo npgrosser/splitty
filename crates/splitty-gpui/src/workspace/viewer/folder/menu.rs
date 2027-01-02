@@ -24,8 +24,15 @@ pub(super) enum Choice {
     Refresh,
 }
 
+impl Choice {
+    /// It is about what is chosen, and not about the folder.
+    pub(super) fn is_about_entries(self) -> bool {
+        matches!(self, Self::Rename | Self::Download)
+    }
+}
+
 /// A folder, and the names of entries in it.
-type Subject = (String, Vec<String>);
+pub(super) type Subject = (String, Vec<String>);
 
 /// A line of a menu; none between two groups.
 type Line = Option<(Choice, String)>;
@@ -44,7 +51,7 @@ pub(super) struct Offers {
 }
 
 impl Offers {
-    fn downloads_all(&self, entries: &[&Entry]) -> bool {
+    pub(super) fn downloads_all(&self, entries: &[&Entry]) -> bool {
         let is_folder = |entry: &&Entry| entry.kind == ItemKind::Folder;
         self.downloads && (self.downloads_folders || !entries.iter().any(is_folder))
     }
@@ -200,6 +207,22 @@ impl Workspace {
         };
         let names = marked.iter().map(|(_, entry)| entry.name.clone());
         Some((folder.directory.clone(), names.collect()))
+    }
+
+    /// What a command is about, as if the menu had been opened for it.
+    pub(super) fn subject_of(&mut self, key: &PaneKey, choice: Choice) -> Option<Subject> {
+        let folder = self.viewers.get_mut(key)?.folder.as_mut()?;
+        folder.menu_on = choice.is_about_entries();
+        self.menu_subject(key)
+    }
+
+    /// Whether the menu has a line for this.
+    pub(super) fn offers_in_menu(&self, key: &PaneKey, choice: Choice) -> bool {
+        let lines = self.folder_menu_lines(key);
+        lines
+            .iter()
+            .flatten()
+            .any(|(offered, _)| *offered == choice)
     }
 
     /// The lines of the menu as it opens now.

@@ -277,7 +277,7 @@ impl Before {
     }
 }
 
-type Ends = Task<Result<(Answer, CameTo), SharedString>>;
+pub(super) type Ends = Task<Result<(Answer, CameTo), SharedString>>;
 
 /// What has become of an action.
 pub(super) enum Done {
@@ -318,6 +318,7 @@ fn wants_keyboard(command: KeyCommand) -> bool {
         KeyCommand::NewTabWithProfile
         | KeyCommand::RecentTabs
         | KeyCommand::RecentFiles
+        | KeyCommand::NewFile
         | KeyCommand::ArrangePanes
         | KeyCommand::ToggleScratchpad
         | KeyCommand::Find => true,
@@ -1313,6 +1314,10 @@ impl Workspace {
                 self.arrange_screen(screen, before.clone(), cx)
             }
             Action::View { pane, what } => self.view_beside(pane, what, cx),
+            Action::Files { pane, what } => {
+                self.mark(Target::Pane(pane.clone()), cx);
+                self.with_files(pane, what, window, cx)
+            }
             Action::Note { pane, text } => {
                 self.mark(Target::Pane(pane.clone()), cx);
                 self.append_scratchpad(pane.pane_id(), text, window, cx)?;
@@ -1430,6 +1435,10 @@ impl Workspace {
                     }
                 }
             }
+            Action::Run(KeyCommand::UndoMove) => {
+                let ends = self.undo_move(cx)?;
+                Ok(files::told(ends, cx))
+            }
             Action::Run(command) => {
                 let asks = Voice::settings(cx).asks;
                 if mode::asks_of(*command).is_some_and(|wanted| wanted < asks) {
@@ -1458,11 +1467,19 @@ impl Workspace {
                         Ok((text.into(), came_to))
                     })));
                 }
-                self.run_command(*command, window, cx);
+                let does = self.file_command(*command, window, cx);
+                let does = does.unwrap_or_else(|| {
+                    self.run_command(*command, window, cx);
+                    Ok(())
+                });
                 if let Some(its) = its {
                     its.focus(window, cx);
                 }
-                done("Done.")
+                does?;
+                match command.title().ends_with('…') {
+                    true => done("The user does the rest there now."),
+                    false => done("Done."),
+                }
             }
         }
     }

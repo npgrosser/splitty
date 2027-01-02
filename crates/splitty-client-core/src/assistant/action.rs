@@ -16,11 +16,15 @@ const MAX_COMMAND: usize = 1000;
 const MAX_COMMANDS: usize = 8;
 const MAX_NAME: usize = 60;
 const MAX_FOLDER: usize = 400;
+/// The user reads each of them where they are asked. For more there is what they
+/// choose themselves.
+const MAX_PATHS: usize = 20;
 const MAX_STROKES: usize = 20;
 /// Nobody remembers for longer why something is still to come.
 const MAX_PAUSE: f64 = 3600.;
 /// Why nothing is written there.
 pub const NO_AGENT: &str = "There is no agent in it";
+const NO_EXPLORER: &str = "That is no file explorer. `view` opens one for a folder, such as \".\"";
 /// Why a shell gets no keys.
 pub const NO_PROGRAM: &str = "No program takes keys there: its shell waits for a command. `run` \
                               types one";
@@ -67,11 +71,31 @@ pub enum Place {
 /// What is shown beside the terminals.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// What Git knows as changed in the folder of the pane.
-    Changes,
+    /// What Git knows as changed in the folder of the pane: by its branch, or
+    /// from the one with this name.
+    Changes(Option<String>),
     /// A file or a folder. A relative one is meant from the folder of the pane.
     File(String),
     Page(WebUrl),
+}
+
+/// What happens with files. A relative path is meant from the folder that the
+/// explorer shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Files {
+    /// Save these of one folder on the computer of the window. Without any it
+    /// is what the user has chosen in the explorer.
+    Download(Vec<String>),
+    /// Put them into a folder, or what the user has chosen.
+    Move {
+        paths: Vec<String>,
+        folder: String,
+    },
+    Rename {
+        path: String,
+        name: String,
+    },
+    NewFolder(String),
 }
 
 /// What is in a picture that the window draws.
@@ -176,6 +200,11 @@ pub enum Action {
     View {
         pane: PaneKey,
         what: View,
+    },
+    /// Do something with files on the computer of this explorer.
+    Files {
+        pane: PaneKey,
+        what: Files,
     },
     /// Write this into the scratchpad of a terminal, below what is there.
     Note {
@@ -294,6 +323,24 @@ fn command(text: &str) -> Result<String, String> {
         return Err("A command is one line".into());
     }
     Ok(command)
+}
+
+/// A path as the model writes it. It is shown before it is used.
+fn path(text: &str) -> Result<String, String> {
+    let path = plain(text, MAX_FOLDER, "The path")?;
+    if path.contains('\n') {
+        return Err("A path is one line".into());
+    }
+    Ok(path)
+}
+
+/// The same for one that has to be there.
+fn named_path(arguments: &Value, field: &str) -> Result<String, String> {
+    let path = path(text(arguments, field)?)?;
+    match path.is_empty() {
+        true => Err(format!("{field} is empty")),
+        false => Ok(path),
+    }
 }
 
 fn stroke(text: &str) -> Result<Stroke, String> {
@@ -589,6 +636,32 @@ impl Action {
                 _ => Err("That is no terminal".to_owned()),
             }
         };
+        let explorer = || {
+            let pane = pane()?;
+            match scene.pane(&pane).map(|(_, pane)| &pane.content) {
+                Some(Content::Explorer { .. }) => Ok(pane),
+                _ => Err(NO_EXPLORER.to_owned()),
+            }
+        };
+        // Without any it is what the user has chosen there.
+        let paths = || {
+            let paths = arguments["paths"].as_array().ok_or("paths is missing")?;
+            if paths.len() > MAX_PATHS {
+                return Err(format!("At most {MAX_PATHS} paths"));
+            }
+            let paths = paths.iter().map(|it| path(it.as_str().unwrap_or_default()));
+            let paths: Vec<_> = paths.collect::<Result<_, _>>()?;
+            let content = scene.pane(&pane()?).map(|(_, pane)| &pane.content);
+            let has_chosen = match content {
+                Some(Content::Explorer { chosen, .. }) => !chosen.is_empty(),
+                _ => false,
+            };
+            match paths.as_slice() {
+                [] if !has_chosen => Err("Nothing is chosen there. Name the files".into()),
+                paths if paths.iter().any(String::is_empty) => Err("A path is empty".into()),
+                _ => Ok(paths),
+            }
+        };
         Ok(match called {
             "show" => ids.show(text(arguments, "target")?, scene)?,
             "open_screen" => {
@@ -749,18 +822,43 @@ impl Action {
                 pane: pane()?,
                 what: match text(arguments, "what")?.trim() {
                     "" => return Err("what is empty".into()),
-                    "changes" => View::Changes,
+                    "changes" => {
+                        let against = path(arguments["against"].as_str().unwrap_or_default())?;
+                        View::Changes((!against.is_empty()).then_some(against))
+                    }
                     what if what.contains("://") => {
                         View::Page(WebUrl::parse(what).ok_or("That is no address of a web page")?)
                     }
-                    path => {
-                        let path = plain(path, MAX_FOLDER, "The path")?;
-                        if path.contains('\n') {
-                            return Err("A path is one line".into());
-                        }
-                        View::File(path)
-                    }
+                    file => View::File(path(file)?),
                 },
+            },
+            "download" => Self::Files {
+                pane: explorer()?,
+                what: Files::Download(paths()?),
+            },
+            "move_files" => Self::Files {
+                pane: explorer()?,
+                what: Files::Move {
+                    paths: paths()?,
+                    folder: named_path(arguments, "folder")?,
+                },
+            },
+            "rename_file" => {
+                let name = named_path(arguments, "name")?;
+                if name.contains('/') {
+                    return Err("A name has no / in it. `move_files` puts it elsewhere".into());
+                }
+                Self::Files {
+                    pane: explorer()?,
+                    what: Files::Rename {
+                        path: named_path(arguments, "path")?,
+                        name,
+                    },
+                }
+            }
+            "new_folder" => Self::Files {
+                pane: explorer()?,
+                what: Files::NewFolder(named_path(arguments, "path")?),
             },
             "note" => {
                 let text = plain(text(arguments, "text")?, MAX_MESSAGE, "The note")?;
@@ -872,6 +970,7 @@ impl Action {
             | Self::Split { pane, .. }
             | Self::Move { pane, .. }
             | Self::View { pane, .. }
+            | Self::Files { pane, .. }
             | Self::Note { pane, .. }
             // Only what is drawn can be in a picture.
             | Self::Look(Shot::Pane(pane)) => Some(Target::Pane(pane.clone())),
@@ -944,6 +1043,9 @@ impl Action {
             Self::Message { .. } | Self::Type { .. } | Self::Press { .. } | Self::Close(_) => true,
             Self::SaveTemplate { .. } | Self::Note { .. } | Self::Copy(_) => true,
             Self::Learn { .. } => true,
+            // Most of it can be taken back. Which files they mean is often still
+            // being said.
+            Self::Files { .. } => true,
             // What was asked there cannot be taken back.
             Self::Search(_) => true,
             Self::Disconnect(_) => true,
@@ -952,7 +1054,7 @@ impl Action {
                 commands.iter().all(String::is_empty) || commands.iter().any(does_something)
             }
             Self::Template { commands, .. } => commands.iter().any(does_something),
-            Self::Run(command) => LOSES.contains(command),
+            Self::Run(command) => LOSES.contains(command) || *command == Command::UndoMove,
             Self::Set(..) => false,
             // A program answers to the address of a page.
             Self::View { what, .. } => matches!(what, View::Page(_)),

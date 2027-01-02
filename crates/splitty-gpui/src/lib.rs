@@ -653,19 +653,25 @@ impl Life {
 /// The default keys of every command, one line per category, as `--help`
 /// lists them. `keybindings.json` in the configuration directory changes them.
 fn key_help(platform: splitty_client_core::keymap::Platform) -> String {
-    use splitty_client_core::keymap::{Command, Keymap};
+    use splitty_client_core::keymap::{Category, Command, Keymap};
     let keymap = Keymap::defaults(platform);
     let mut lines = vec![format!(
         "Default keys (change them in {}):",
         splitty_client_core::keymap::KeybindingsFile::default_path().display()
     )];
+    // A group without any default key has nothing to list.
+    let mut list = |category: Category, entries: &mut Vec<String>| {
+        if !entries.is_empty() {
+            lines.push(format!("  {}: {}", category.title(), entries.join("; ")));
+            entries.clear();
+        }
+    };
     let mut category = None;
     let mut entries: Vec<String> = Vec::new();
     for command in Command::all() {
         if category != Some(command.category()) {
             if let Some(category) = category.replace(command.category()) {
-                lines.push(format!("  {}: {}", category.title(), entries.join("; ")));
-                entries.clear();
+                list(category, &mut entries);
             }
         }
         let keys: Vec<_> = keymap
@@ -685,7 +691,7 @@ fn key_help(platform: splitty_client_core::keymap::Platform) -> String {
         }
     }
     if let Some(category) = category {
-        lines.push(format!("  {}: {}", category.title(), entries.join("; ")));
+        list(category, &mut entries);
     }
     lines.join("\n")
 }

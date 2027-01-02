@@ -11,7 +11,7 @@ use crate::voice::Voice;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::input::Textarea;
 use splitty_client_core::assistant::{
-    is_among, Action, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
+    is_among, Action, Files, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
 };
 use splitty_client_core::external_links::WebUrl;
 use splitty_voice::settings::{Place, Spot};
@@ -2614,9 +2614,24 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
         Action::View { pane, what } => {
             let body = match what {
                 View::Page(page) => Some(frame().child(command(&page.as_str().to_owned()))),
-                View::Changes | View::File(_) => None,
+                View::Changes(_) | View::File(_) => None,
             };
             ("Open this page?".into(), scene.place_of(pane), body)
+        }
+        Action::Files { pane, what } => {
+            let (what, paths) = match what {
+                Files::Download(paths) => ("Download?".into(), paths.as_slice()),
+                Files::Move { paths, folder } => (format!("Move to {folder}?"), paths.as_slice()),
+                Files::Rename { path, name } => {
+                    (format!("Rename to {name}?"), std::slice::from_ref(path))
+                }
+                Files::NewFolder(path) => ("Make this folder?".into(), std::slice::from_ref(path)),
+            };
+            let body = match paths {
+                [] => caption("What is chosen there.".into()),
+                paths => frame().children(paths.iter().map(command)),
+            };
+            (what, scene.place_of(pane), Some(body))
         }
         Action::Split {
             pane, command: run, ..

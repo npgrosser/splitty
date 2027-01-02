@@ -407,7 +407,8 @@ and `access-control` the guarantees.
 describes the use, `viewer-panes` and `access-control` the guarantees.
 
 - `workspace/viewer/folder/` has one file per concern: what is chosen (`selection.rs`), the
-  context menu (`menu.rs`), names (`names.rs`), moves and their undo (`moves.rs`), drags
+  context menu (`menu.rs`), the commands of the palette and the steps of the assistant
+  (`commands.rs`), names (`names.rs`), moves and their undo (`moves.rs`), drags
   within the window (`drag.rs`) and out of it (`out.rs`), transfers (`transfer.rs`).
 - Whatever ends a drag has to take it or refuse it. A drop that no element takes falls
   through to the elements around it, so a folder that takes nothing stops it itself.

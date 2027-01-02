@@ -12,14 +12,14 @@ use splitty_client_core::document::{FolderAnswer, FolderAsk, FolderRequest};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const ALL: [&str; 3] = [
+pub(super) const ALL: [&str; 3] = [
     capability::VIEWER_FILES,
     capability::VIEWER_TREES,
     capability::UPLOAD_EXACT,
 ];
 
 /// The explorer of `/srv` on a service with these capabilities.
-fn with_explorer(capabilities: &[&str], run: impl FnOnce(&mut Viewer)) {
+pub(super) fn with_explorer(capabilities: &[&str], run: impl FnOnce(&mut Viewer)) {
     with_trusted_viewer("/srv", |v| {
         v.window.update(|_, cx| {
             v.view.update(cx, |view, _| {
@@ -40,7 +40,7 @@ fn answers<T>(v: &mut Viewer<'_>, pick: impl Fn(&Command) -> Option<T>) -> Optio
 
 /// The next request about the entries of a folder. Nothing has any of the
 /// names that are looked at meanwhile.
-fn asked(v: &mut Viewer<'_>) -> Option<FolderRequest> {
+pub(super) fn asked(v: &mut Viewer<'_>) -> Option<FolderRequest> {
     for _ in 0..50 {
         v.draw();
         while let Ok(command) = v.sent.try_recv() {
@@ -60,7 +60,7 @@ fn asked(v: &mut Viewer<'_>) -> Option<FolderRequest> {
     None
 }
 
-fn arranges(v: &mut Viewer<'_>) -> (Action, FolderRequest) {
+pub(super) fn arranges(v: &mut Viewer<'_>) -> (Action, FolderRequest) {
     let request = asked(v).expect("a request");
     match &request.ask {
         FolderAsk::Arrange(action) => (action.clone(), request.clone()),
@@ -68,20 +68,24 @@ fn arranges(v: &mut Viewer<'_>) -> (Action, FolderRequest) {
     }
 }
 
-fn does(v: &mut Viewer<'_>, request: &FolderRequest, answer: Result<FolderAnswer, &str>) {
+pub(super) fn does(
+    v: &mut Viewer<'_>,
+    request: &FolderRequest,
+    answer: Result<FolderAnswer, &str>,
+) {
     let answer = answer.map_err(str::to_owned);
     request.reply.try_send(answer).unwrap();
     v.draw();
 }
 
-fn step(from: Option<&str>, to: &str) -> Step {
+pub(super) fn step(from: Option<&str>, to: &str) -> Step {
     Step {
         from: from.map(str::to_owned),
         to: to.into(),
     }
 }
 
-fn outcome(done: Vec<Step>, failed: &[(&str, &str)]) -> FolderAnswer {
+pub(super) fn outcome(done: Vec<Step>, failed: &[(&str, &str)]) -> FolderAnswer {
     let refused = failed.iter().map(|(path, code)| Refused {
         path: (*path).into(),
         code: (*code).into(),
@@ -92,16 +96,16 @@ fn outcome(done: Vec<Step>, failed: &[(&str, &str)]) -> FolderAnswer {
     })
 }
 
-fn notices(v: &mut Viewer<'_>) -> Vec<String> {
+pub(super) fn notices(v: &mut Viewer<'_>) -> Vec<String> {
     v.window.update(|_, cx| v.view.read(cx).ui_test_notices())
 }
 
-fn place(v: &mut Viewer<'_>, selector: &'static str) -> Point<Pixels> {
+pub(super) fn place(v: &mut Viewer<'_>, selector: &'static str) -> Point<Pixels> {
     let bounds = v.window.debug_bounds(selector);
     bounds.unwrap_or_else(|| panic!("{selector}")).center()
 }
 
-fn click_with(v: &mut Viewer<'_>, selector: &'static str, held: Modifiers) {
+pub(super) fn click_with(v: &mut Viewer<'_>, selector: &'static str, held: Modifiers) {
     let at = place(v, selector);
     v.window.simulate_click(at, held);
     v.draw();
@@ -128,7 +132,7 @@ fn opens_menu(v: &mut Viewer<'_>, selector: &'static str) {
 }
 
 /// Take a row up and hold it over something.
-fn drags(v: &mut Viewer<'_>, from: &'static str, to: &'static str) -> Point<Pixels> {
+pub(super) fn drags(v: &mut Viewer<'_>, from: &'static str, to: &'static str) -> Point<Pixels> {
     let (from, to) = (place(v, from), place(v, to));
     let none = Modifiers::default();
     v.window.simulate_mouse_down(from, MouseButton::Left, none);
@@ -139,7 +143,7 @@ fn drags(v: &mut Viewer<'_>, from: &'static str, to: &'static str) -> Point<Pixe
     to
 }
 
-fn drops(v: &mut Viewer<'_>, at: Point<Pixels>) {
+pub(super) fn drops(v: &mut Viewer<'_>, at: Point<Pixels>) {
     let none = Modifiers::default();
     v.window.simulate_mouse_up(at, MouseButton::Left, none);
     v.draw();
@@ -162,7 +166,7 @@ fn drops_files(v: &mut Viewer<'_>, paths: &[PathBuf], over: &'static str) {
 }
 
 /// Keys whose requests the test looks at.
-fn keys(v: &mut Viewer<'_>, keys: &str) {
+pub(super) fn keys(v: &mut Viewer<'_>, keys: &str) {
     v.window.simulate_keystrokes(keys);
     v.draw();
 }
@@ -212,7 +216,10 @@ fn chosen_files_move_into_a_folder_and_back() {
         let told = notices(v);
         assert_eq!(
             told,
-            ["Not everything was moved back|b.html: Something else has this name"]
+            [
+                "Moved a.md to srv|",
+                "Not everything was moved back|b.html: Something else has this name"
+            ]
         );
     });
 }

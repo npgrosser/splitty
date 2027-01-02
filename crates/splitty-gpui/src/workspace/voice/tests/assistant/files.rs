@@ -1,0 +1,434 @@
+//! The assistant works with files: in an explorer, as the user does, and with
+//! the changes from another branch.
+use super::*;
+use splitty_client_core::capability;
+use splitty_client_core::document::entries::{split, Action as Arrange, Outcome as Arranged, Step};
+use splitty_client_core::document::folders::{Entry, Kind, Listing};
+use splitty_client_core::document::tree::Tree;
+use splitty_client_core::document::{FolderAnswer, FolderAsk};
+use splitty_client_core::native_workspace::{
+    CheckoutQuestion, Choices, FolderData, ViewerContent, ViewerUpdate, Worktree,
+};
+
+/// A computer with the folder `/srv/shop`: the terminal `p0` works there, and
+/// the explorer `p1` beside it shows it.
+struct Shop<'a> {
+    window: &'a mut VisualTestContext,
+    view: Entity<Workspace>,
+    receiver: mpsc::Receiver<WorkerCommand>,
+    revision: u64,
+    /// Whatever has opened since, behind the terminal.
+    opened: Vec<Value>,
+    /// What it was told to do.
+    did: Vec<String>,
+}
+
+const SHOP: &str = "/srv/shop";
+
+fn with_shop(window: &mut VisualTestContext, view: Entity<Workspace>, run: impl FnOnce(&mut Shop)) {
+    let mut model = attached_model();
+    let source = model.lifecycle_token().source_id();
+    model.ui_test_reviews(source);
+    let all = [
+        capability::VIEWER_FILES,
+        capability::VIEWER_TREES,
+        capability::UPLOAD_EXACT,
+        capability::BRANCH_CHANGES,
+    ];
+    model.ui_test_capabilities(source, &all);
+    let receiver = setup(window, &view, model);
+    let mut shop = Shop {
+        window,
+        view,
+        receiver,
+        revision: 3,
+        opened: Vec::new(),
+        did: Vec::new(),
+    };
+    shop.changes();
+    shop.comes("the explorer", |shop| {
+        shop.window.debug_bounds("folder-row-a.md")
+    });
+    // The drawer takes its shade away.
+    pass(shop.window, 1000);
+    run(&mut shop);
+}
+
+impl Shop<'_> {
+    fn updates<T>(&mut self, run: impl FnOnce(&mut Workspace) -> T) -> T {
+        update(self.window, &self.view, |w, _, _| run(w))
+    }
+
+    /// The window hears which panes there are.
+    fn changes(&mut self) {
+        self.revision += 1;
+        let revision = self.revision;
+        let file = |id: &str, path: &str| {
+            json!({"id": id, "role": "viewer", "viewer": {"revision": 3,
+                "source": {"kind": "file", "path": path}, "originPaneId": "p0"}})
+        };
+        let mut panes =
+            json!({"p0": {"id": "p0", "sessionId": "s0", "cwd": SHOP}, "p1": file("p1", SHOP)});
+        let mut left = vec!["p0".to_owned()];
+        for (at, pane) in self.opened.iter().enumerate() {
+            let id = format!("p{}", at + 2);
+            panes[&id] = pane.clone();
+            panes[&id]["id"] = id.clone().into();
+            left.push(id);
+        }
+        let shown = left.last().unwrap();
+        let root = json!({"type": "split", "id": "split", "axis": "horizontal", "sizes": [1, 1],
+            "children": [
+                {"type": "slot", "id": "left", "paneIds": left, "activePaneId": shown},
+                {"type": "slot", "id": "right", "paneIds": ["p1"], "activePaneId": "p1"}
+        ]});
+        let screen = json!({"type": "mux.screen_snapshot", "screen": {
+            "id": "work", "revision": revision, "root": root, "floating": no_floats(),
+            "panes": panes,
+            "sessions": {"s0": {"id": "s0", "status": "running", "busy": false}},
+        }});
+        update(self.window, &self.view, |w, window, cx| {
+            let mut model = w.model.clone().unwrap();
+            let owner = model.lifecycle_token();
+            let mut source = model.source_mut(owner.source_id()).unwrap();
+            source
+                .apply_snapshot(owner.connection_id(), &screen)
+                .unwrap();
+            drop(source);
+            w.reconcile(model, window, cx);
+        });
+    }
+
+    fn reads(&mut self, pane: &str, content: ViewerContent) {
+        update(self.window, &self.view, |w, _, cx| {
+            let source = w.selected_model().unwrap().source_token();
+            let pane = pane.to_owned();
+            let update = ViewerUpdate {
+                source,
+                pane,
+                picture: 0,
+                content,
+            };
+            w.viewer_update(update, cx);
+        });
+    }
+
+    fn arranges(&mut self, action: &Arrange) -> Arranged {
+        let step = |from: Option<&str>, to: String| Step {
+            from: from.map(str::to_owned),
+            to,
+        };
+        let name = |path: &str| split(path).unwrap().1.to_owned();
+        let (did, done) = match action {
+            Arrange::Move { entries, directory } => {
+                let to = |path: &String| format!("{directory}/{}", name(path));
+                let done = entries.iter().map(|path| step(Some(path), to(path)));
+                (
+                    format!("move {} to {directory}", entries.join(" ")),
+                    done.collect(),
+                )
+            }
+            Arrange::Rename { path, name } => {
+                let to = format!("{}/{name}", split(path).unwrap().0);
+                (format!("rename {path} {name}"), vec![step(Some(path), to)])
+            }
+            Arrange::CreateFolder {
+                directory,
+                name,
+                existing,
+            } => {
+                assert!(!existing);
+                let path = format!("{directory}/{name}");
+                (format!("make {path}"), vec![step(None, path)])
+            }
+        };
+        self.did.push(did);
+        Arranged {
+            done,
+            failed: Vec::new(),
+        }
+    }
+
+    /// Do what the window has asked for.
+    fn works(&mut self) {
+        update(self.window, &self.view, |w, _, cx| w.sync_viewers(cx));
+        for command in sent(&mut self.receiver) {
+            match command.kind() {
+                Command::ReadViewer {
+                    pane, browse: None, ..
+                } => {
+                    let content = ViewerContent::Failed {
+                        code: "not_a_file".into(),
+                        error: String::new(),
+                    };
+                    self.reads(pane, content);
+                }
+                Command::ReadViewer {
+                    pane,
+                    browse: Some(read),
+                    ..
+                } if read.target.name.is_none() => {
+                    let entry = |(name, kind): (&str, Kind)| Entry {
+                        name: name.into(),
+                        kind,
+                        size: 3,
+                        link: false,
+                    };
+                    let all = [
+                        ("src", Kind::Folder),
+                        (".env", Kind::File),
+                        ("a.md", Kind::File),
+                    ];
+                    let listing = Listing {
+                        entries: all.map(entry).into(),
+                        incomplete: false,
+                    };
+                    let listing = FolderData::Listing(listing.into());
+                    let (id, result) = (read.id, Ok(listing));
+                    self.reads(pane, ViewerContent::Folder { id, result });
+                }
+                Command::AskFolder(request) => {
+                    let answer = match &request.ask {
+                        FolderAsk::Arrange(action) => {
+                            Ok(FolderAnswer::Arranged(self.arranges(action)))
+                        }
+                        FolderAsk::Tree(path) => {
+                            self.did.push(format!("list {path}"));
+                            Ok(FolderAnswer::Tree(Tree::default()))
+                        }
+                        other => panic!("{other:?}"),
+                    };
+                    request.reply.try_send(answer).unwrap();
+                }
+                Command::AskCheckout(CheckoutQuestion::Choices { directory, reply }) => {
+                    self.did.push(format!("branches of {directory}"));
+                    let worktree = Worktree {
+                        path: "/srv/next".into(),
+                        branch: None,
+                    };
+                    let found = Choices {
+                        branches: vec!["main".into(), "fix/export".into()],
+                        worktrees: vec![worktree],
+                    };
+                    reply.try_send(Ok(found)).unwrap();
+                }
+                Command::OpenDiff {
+                    directory,
+                    base,
+                    pane,
+                    ..
+                } => {
+                    let base = base.as_deref().unwrap_or("its start");
+                    self.did
+                        .push(format!("changes of {directory} from {base} beside {pane}"));
+                    self.opened
+                        .push(json!({"role": "viewer", "viewer": {"revision": 1,
+                        "source": {"kind": "text", "title": "Branch changes",
+                            "diff": {"directory": directory}, "branch": true}}}));
+                    self.changes();
+                }
+                Command::OpenFile { path, pane, .. } => {
+                    self.did.push(format!("open {path} beside {pane}"));
+                    self.opened
+                        .push(json!({"role": "viewer", "viewer": {"revision": 1,
+                        "source": {"kind": "file", "path": path}}}));
+                    self.changes();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn comes<T>(&mut self, what: &str, mut look: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let since = Instant::now();
+        loop {
+            self.works();
+            if let Some(found) = look(self) {
+                return found;
+            }
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "never: {what}. {:?}",
+                self.did
+            );
+            pass(self.window, 10);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// assistant, A Fixed Set Of Actions (Files that the user names, Files that the
+/// user has chosen, Compare with a branch): all of it goes through the explorer,
+/// and what it cannot do is told.
+#[test]
+fn it_works_with_files_in_an_explorer() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        let list = told(&mind.asked().await).join("\n");
+        let shop = "file explorer in \"/srv/shop\", the user has chosen \"a.md\"";
+        assert!(list.contains(shop), "{list}");
+        let step = |id, name, arguments| act(id, name, "Aufräumen", false, arguments);
+        let rename = json!({"pane": "p2", "path": "docs/a.md", "name": "b.md"});
+        let calls = [
+            step("c1", "new_folder", json!({"pane": "p2", "path": "docs"})),
+            step(
+                "c2",
+                "move_files",
+                json!({"pane": "p2", "paths": [], "folder": "docs"}),
+            ),
+            step("c3", "rename_file", rename),
+        ];
+        mind.respond("r1", calls).await;
+        for what in [
+            "make the folder",
+            "move what is chosen there to",
+            "rename \\\"docs/a.md\\\"",
+        ] {
+            let question = mind.judged(&harmless()).await;
+            assert!(
+                question.contains(what) && question.contains("file explorer in"),
+                "{question}"
+            );
+        }
+        let results = told(&mind.asked().await);
+        let expected = [
+            "c1: It is there.",
+            "c2: Moved a.md to docs",
+            "c3: Renamed a.md to b.md",
+        ];
+        assert_eq!(results[..3], expected);
+
+        let undo = step("c4", "command", json!({"name": "Undo Move or Rename"}));
+        let load = |id, paths: &[&str]| step(id, "download", json!({"pane": "p2", "paths": paths}));
+        mind.respond("r2", [undo, load("c5", &["src", ".env"])])
+            .await;
+        for what in ["Undo Move or Rename", "download \\\"src\\\""] {
+            let question = mind.judged(&harmless()).await;
+            assert!(question.contains(what), "{question}");
+        }
+        let results = told(&mind.asked().await);
+        assert_eq!(results[0], "c4: Renamed b.md to a.md");
+        assert!(
+            results[1].starts_with("c5: It has begun."),
+            "{}",
+            results[1]
+        );
+
+        let compare = |id, pane: &str, against: &str| {
+            let view = json!({"pane": pane, "what": "changes", "against": against});
+            step(id, "view", view)
+        };
+        let calls = [
+            load("c6", &["src/gone"]),
+            compare("c7", "p1", "Export"),
+            compare("c8", "p2", "next"),
+            compare("c9", "p2", "HEAD"),
+            compare("c10", "p2", "nobody"),
+            step("c11", "view", json!({"pane": "p2", "what": "src"})),
+        ];
+        mind.respond("r3", calls).await;
+        mind.judged(&harmless()).await;
+        let results = told(&mind.asked().await);
+        let gone = "c6: Problem: gone is not in the list of that folder";
+        assert_eq!(results[0], gone);
+        for (at, id) in [(1, "c7"), (2, "c8"), (3, "c9"), (5, "c11")] {
+            assert_eq!(results[at], format!("{id}: It is there."));
+        }
+        let unknown = &results[4];
+        assert!(
+            unknown.contains("main, fix/export. Other worktrees: next"),
+            "{unknown}"
+        );
+        // It knows what has opened, and can go on in it.
+        let list = results[6..].join("\n");
+        assert!(
+            list.contains("file explorer in \"/srv/shop/src\" (visible"),
+            "{list}"
+        );
+        tells.send(()).unwrap();
+        mind.respond("r4", [done("c12", "Aufräumen", "")]).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        with_shop(window, view, |shop| {
+            let downloads = tempfile::tempdir().unwrap();
+            let into = downloads.path().to_path_buf();
+            shop.updates(|w| w.explorers.downloads = Some(into));
+            click(shop.window, "folder-row-a.md");
+            let _directory = speech(shop.window, &service, Some(key()), typing());
+            asks_for(shop.window, "räum hier auf");
+            shop.comes("the end", |_| is_told.try_recv().ok());
+            let expected = [
+                "make /srv/shop/docs",
+                "move /srv/shop/a.md to /srv/shop/docs",
+                "rename /srv/shop/docs/a.md b.md",
+                "rename /srv/shop/docs/b.md a.md",
+                "list /srv/shop/src",
+                "branches of /srv/shop",
+                "changes of /srv/shop from fix/export beside p0",
+                "branches of /srv/shop/src",
+                "changes of /srv/next from its start beside p1",
+                "changes of /srv/shop/src from HEAD beside p1",
+                "branches of /srv/shop/src",
+                "open /srv/shop/src/src beside p1",
+            ];
+            assert_eq!(shop.did, expected);
+        });
+    });
+    script.join().unwrap();
+}
+
+/// assistant, What Waits For The User: whoever wants to decide about everything
+/// reads which files it is about. What goes up, only they choose.
+#[test]
+fn it_asks_before_it_moves_files_and_leaves_uploads_to_the_user() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        mind.asked().await;
+        let step = |id, name, arguments| act(id, name, "Aufräumen", false, arguments);
+        let files = json!({"pane": "p2", "paths": ["a.md", ".env"], "folder": "src"});
+        let calls = [
+            step("c1", "command", json!({"name": "Upload Files…"})),
+            step("c2", "move_files", files),
+        ];
+        mind.respond("r1", calls).await;
+        let mut news = told(&mind.asked().await).join("\n");
+        let opens = "c1: The user does the rest there now.";
+        assert!(news.contains(opens), "{news}");
+        while !news.contains("the user has agreed to this") {
+            mind.respond("r2", []).await;
+            news = told(&mind.asked().await).join("\n");
+        }
+        let moved = "move \"a.md\", \".env\" to \"src\". Moved 2 items to src";
+        assert!(news.contains(moved), "{news}");
+        tells.send(()).unwrap();
+        mind.respond("r3", [done("c3", "Aufräumen", "")]).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        with_shop(window, view, |shop| {
+            let mut settings = typing();
+            settings.asks = Asks::Always;
+            let _directory = speech(shop.window, &service, Some(key()), settings);
+            asks_for(shop.window, "räum hier auf");
+            shop.comes("the question", |shop| {
+                let asked = asks(shop.window, &shop.view);
+                let is_it = matches!(asked.as_slice(), [Action::Files { .. }]);
+                is_it.then_some(())
+            });
+            assert!(shop.did.is_empty(), "{:?}", shop.did);
+            shop.window.simulate_path_prompt_response(|options| {
+                assert!(options.files && !options.directories);
+                None
+            });
+            pass(shop.window, 400);
+            tap(shop.window, "tab");
+            shop.comes("the end", |_| is_told.try_recv().ok());
+            let moved = "move /srv/shop/a.md /srv/shop/.env to /srv/shop/src";
+            assert_eq!(shop.did, [moved]);
+        });
+    });
+    script.join().unwrap();
+}

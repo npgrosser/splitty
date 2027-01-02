@@ -1616,7 +1616,12 @@ connection. It uses the rename of the system that fails where something has the
 name (`protocol/rename.rs`), or looks first on a file system without one. The
 explorer (`workspace/viewer/folder/`) keeps what is chosen by name
 (`selection.rs`), and its drags carry absolute paths, so a list can change under
-them (`drag.rs`). It offers the steps of an answer the other way round as *Undo*.
+them (`drag.rs`). The steps of an answer the other way round are its *Undo*: the
+window keeps the last one (`moves.rs`) with the machine that it belongs to, so a
+command can carry it out through any explorer of that machine, also after a new
+connection. `commands.rs` leads the commands of the palette into the menu: a command
+can do what the menu would offer, and says why where that has no such line.
+`Workspace::folder_of` says for all of them which folder a pane is about.
 
 Folders cross over file by file. `viewer-trees-v1` lists all below one with a
 `viewer.read` carrying `tree` (`client_session/viewer/tree.rs`), its files are
@@ -1791,6 +1796,7 @@ The window carries out what the mind calls (`workspace/voice/mode.rs`, `acts.rs`
 1. `Wish::from_call` turns a call into an action on something that exists now, or into a problem that the model is told.
 2. An action that nothing brings back (`Action::is_final`) does not happen while the user goes on speaking or has said something that the model has not heard. The model has to want it once more. New words take back what still waits (`Workspace::assistant_takes_back`), and `Mind::say` tells the model of both in one request. `Watched::unless` does the same for a command whose shell was not ready.
 3. `Action::place` says what has to be in view first. The window goes there, and remembers the way back. While the user types somewhere, nothing moves.
+   Files are an exception to typing: `voice/files.rs` has the explorer of the call do it, the same way as a drop or the menu, and hears what has become of it. Before a download the explorer lists the folder anew. A branch is looked for among those that the computer of the pane lists (`layout.rs`).
 4. `Action::gate` says whether it begins, waits for the verdict, or for the user. The setting `Asks` can let more wait for the user, and is looked at again when the step has its turn (`Workspace::is_to_ask`). A key waits for its turn first and is judged by what its terminal shows then (`Verdict::Looks`). `Ground` keeps that for a verdict and for a yes, and both hold only while it is the same.
 5. `look.rs` follows the terminals until they have settled: an agent has started, the shell is back at its prompt, or a program goes on. What they show then is the result of the call. How a command has ended comes from its shell: the integration marks its begin and its end with the status in the output (OSC 133), and `terminal/follower.rs` reads these marks for the command that was typed last. Only without them the words of the output count. A command that still ran then stays a `Doubt`, and the model hears of it if it fails later. Without the permission to read, the model hears only which of these it is, and the status.
 6. What a step has come to decides about those that follow it for the same goal (`Before`). The model may have wanted them without knowing it. `Talk::finds` keeps what the model had been told by then, and `Talk::forbids` leaves them out: all but what only shows something after a step that came to nothing, and what tells somebody about a command that still runs.

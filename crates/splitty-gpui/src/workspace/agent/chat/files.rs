@@ -156,7 +156,7 @@ impl Panel {
         let folder = self.session().and_then(|session| session.cwd.clone());
         let route = self.route.clone();
         let opened = self.owner.update(cx, |workspace, cx| {
-            workspace.open_file(&route, folder, file, cx)
+            workspace.open_file(route.source_token(), route.pane_id(), folder, file, cx)
         });
         if opened.unwrap_or(false) {
             return;

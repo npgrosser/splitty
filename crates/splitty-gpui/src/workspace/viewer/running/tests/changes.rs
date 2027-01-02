@@ -23,13 +23,13 @@ fn asked(v: &mut Viewer<'_>) -> Vec<(ChangesRead, Option<String>)> {
         .collect()
 }
 
-fn question(v: &mut Viewer<'_>) -> (ChangesRead, Option<String>) {
+pub(super) fn question(v: &mut Viewer<'_>) -> (ChangesRead, Option<String>) {
     let mut asked = asked(v);
     assert_eq!(asked.len(), 1, "one question");
     asked.remove(0)
 }
 
-fn answer(v: &mut Viewer<'_>, read: &ChangesRead, result: Result<ChangesData, &str>) {
+pub(super) fn answer(v: &mut Viewer<'_>, read: &ChangesRead, result: Result<ChangesData, &str>) {
     v.read(ViewerContent::Changes {
         id: read.id,
         result: result.map_err(str::to_owned),
@@ -329,7 +329,7 @@ fn the_source_of_code_says_nothing_about_the_next_document() {
     });
 }
 
-fn list(entries: &[(&str, Status)]) -> Result<ChangesData, &'static str> {
+pub(super) fn list(entries: &[(&str, Status)]) -> Result<ChangesData, &'static str> {
     list_of(entries, Standing::default())
 }
 

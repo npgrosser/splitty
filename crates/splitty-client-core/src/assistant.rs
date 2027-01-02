@@ -12,7 +12,9 @@ mod prompt;
 mod scene;
 mod words;
 
-pub use action::{Action, Beside, Place, Shot, Stroke, Target, View, Wish, NO_AGENT, NO_PROGRAM};
+pub use action::{
+    Action, Beside, Files, Place, Shot, Stroke, Target, View, Wish, NO_AGENT, NO_PROGRAM,
+};
 pub use gate::{
     answered, gives_a_task, question, Deed, Gate, CHANGED, PICTURED, RESTLESS, UNSEEN, UNSTEADY,
 };
@@ -42,7 +44,12 @@ fn commands() -> impl Iterator<Item = Command> {
                 | SplitDown
                 | TerminalInAgentFolder
                 | Paste
+                | FileExplorer
+                | NewFolder
+                | RenameFile
+                | Download
                 | ReviewChanges
+                | CompareBranch
                 | Assistant
                 | AskWhenRisky
                 | Dictate

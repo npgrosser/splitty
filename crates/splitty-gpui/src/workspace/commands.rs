@@ -3,6 +3,7 @@
 //! the focused terminal's actions and the window's own commands.
 use super::*;
 use crate::terminal::{LocalAction, ScrollStep};
+use splitty_client_core::workspace::viewer_path_is_valid;
 
 /// A window that leaves the full screen has its old size so soon after it.
 const SHRINKS: Duration = Duration::from_millis(400);
@@ -385,20 +386,60 @@ impl Workspace {
         self.focused_terminal_action(LocalAction::Scroll(step), window, cx);
     }
 
-    /// Copy the focused pane's working directory, as its context menu does.
+    /// The folder that a pane is about: the one that an explorer lists, that of
+    /// a file or a review, the one in which the agent of a chat works, and
+    /// otherwise the working directory of the terminal.
+    pub(super) fn folder_of(&self, pane: &PaneKey, cx: &App) -> Option<String> {
+        let model = self.model_for_source(pane.source_id())?;
+        let view = self.panes.get(pane).filter(|view| view.show_agent);
+        let chat = view.and_then(|view| view.agent.as_ref());
+        chat.and_then(|chat| chat.read(cx).folder())
+            .or_else(|| self.viewer_directory(pane))
+            .or_else(|| transfer::pane_cwd(model, pane.pane_id()))
+    }
+
+    /// Copy the folder of the focused pane, as its context menu does.
     pub(super) fn copy_working_directory(&mut self, cx: &mut Context<Self>) {
-        let cwd = self.selected_model().and_then(|model| {
-            model
-                .focused_pane()
-                .and_then(|pane| transfer::pane_cwd(model, pane))
+        let folder = self.selected_model().and_then(|model| {
+            let pane = model.pane_key(model.focused_pane()?);
+            self.folder_of(&pane, cx)
         });
-        match cwd {
-            Some(cwd) => cx.write_to_clipboard(ClipboardItem::new_string(cwd)),
+        match folder {
+            Some(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder)),
             None => {
                 self.status = "The working directory is not known".into();
                 cx.notify();
             }
         }
+    }
+
+    /// Open an explorer in the folder of the focused pane, as the menu of its
+    /// group does. The error is for the user.
+    pub(super) fn explore_focused(&mut self, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        const NO_PANE: &str = "Open a terminal first";
+        let target = self.focused_pane_action().ok_or(NO_PANE)?;
+        let screen = self.current_screen_key().ok_or(NO_PANE)?;
+        let model = self.selected_model().ok_or(NO_PANE)?;
+        if !model.folders_supported() {
+            return Err("The Splitty on that computer is too old for this");
+        }
+        let path = self.explored(&model.pane_key(&target.pane_id), cx);
+        let open = Command::OpenFile {
+            tab: FileTab::Last,
+            screen: screen.screen_id().to_owned(),
+            pane: target.pane_id.clone(),
+            path,
+        };
+        self.presence.wrote();
+        self.send_captured(target.source_token(), open, cx);
+        Ok(())
+    }
+
+    /// The folder that an explorer opens in for a pane.
+    pub(super) fn explored(&self, pane: &PaneKey, cx: &App) -> String {
+        let folder = self.folder_of(pane, cx);
+        let folder = folder.filter(|path| viewer_path_is_valid(path));
+        folder.unwrap_or_else(|| "/".into())
     }
 
     /// Open the focused terminal's selection in a viewer, as its context
@@ -426,11 +467,20 @@ impl Workspace {
         );
     }
 
-    /// Show what the branch in the focused pane's folder has changed.
+    /// Show what the branch in the focused pane's folder has changed. An
+    /// explorer has a button for that.
     pub(super) fn review_focused_changes(&mut self, cx: &mut Context<Self>) {
         let target = self.focused_pane_action();
-        if let Some((target, screen)) = target.zip(self.current_screen_key()) {
-            self.review_changes(target.source_token(), &screen, &target.pane_id, cx);
+        let Some((target, screen)) = target.zip(self.current_screen_key()) else {
+            return;
+        };
+        let model = self.selected_model();
+        let key = model.map(|model| model.pane_key(&target.pane_id));
+        match key.filter(|key| self.folder_path(key).is_some()) {
+            Some(explorer) => self.review_of(&explorer, cx),
+            None => {
+                self.review_changes(target.source_token(), &screen, &target.pane_id, cx);
+            }
         }
     }
 
@@ -443,28 +493,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let model = self.selected_model();
-        let Some(directory) = model.and_then(|model| transfer::pane_cwd(model, pane)) else {
+        let key = model.map(|model| model.pane_key(pane));
+        let Some(directory) = key.and_then(|key| self.folder_of(&key, cx)) else {
             self.status = "The working directory is not known".into();
             cx.notify();
             return false;
         };
-        self.review_folder(source, screen.screen_id(), pane, directory, cx);
+        self.review_folder(source, screen.screen_id(), pane, directory, None, cx);
         true
     }
 
-    fn review_folder(
+    pub(super) fn review_folder(
         &mut self,
         source: SourceToken,
         screen: &str,
         pane: &str,
         directory: String,
+        base: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let review = Command::OpenDiff {
             screen: screen.to_owned(),
             pane: pane.to_owned(),
             directory,
-            base: None,
+            base,
         };
         self.presence.wrote();
         self.send_captured(source, review, cx);
@@ -479,11 +531,8 @@ impl Workspace {
         let Some(pane) = model.focused_pane() else {
             return;
         };
-        let view = self.panes.get(&model.pane_key(pane));
-        let chat = view.filter(|view| view.show_agent);
-        let chat = chat.and_then(|view| view.agent.as_ref());
-        let folder = chat.and_then(|chat| chat.read(cx).folder());
-        let folder = folder.or_else(|| transfer::pane_cwd(model, pane));
+        let key = model.pane_key(pane);
+        let (view, folder) = (self.panes.get(&key), self.folder_of(&key, cx));
         let Some((view, folder)) = view.zip(folder) else {
             self.status = "The working directory is not known".into();
             cx.notify();
@@ -537,7 +586,7 @@ impl Workspace {
                 directory,
             },
             FolderAction::Review => {
-                return self.review_folder(source, screen.screen_id(), &pane, directory, cx)
+                return self.review_folder(source, screen.screen_id(), &pane, directory, None, cx)
             }
         };
         self.send_captured(source, open, cx);

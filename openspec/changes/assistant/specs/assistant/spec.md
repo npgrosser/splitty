@@ -152,7 +152,7 @@ A single word for "stop" SHALL end everything the assistant is doing at once, de
 - **THEN** no further screen is opened
 
 ### Requirement: A Fixed Set Of Actions
-The assistant SHALL act only by showing a screen or pane, opening a screen, also from a saved template, saving the layout of a screen as a template, opening a terminal beside a pane, moving panes and screens, running a command at a shell prompt, pressing keys, writing to an agent, also with a picture of the window or of a pane, reading what a chat or terminal shows, looking at such a picture, waiting, renaming, closing, showing a file, a web page or changes in a pane, writing below the text of a scratchpad, putting a text into the clipboard, changing settings, connecting and disconnecting a host, and running the commands of the command palette. What a user can reach without saying more SHALL be such a command for the user as well. Commands that paste, close a window or quit SHALL NOT be among them, and neither SHALL settings that let something run or connect by itself. Adding, changing and removing hosts, keys and updates SHALL stay with the user. A target SHALL be checked when the action is carried out, and SHALL NOT be replaced by another one if it is gone. A message SHALL reach only the conversation with an agent for which it was written.
+The assistant SHALL act only by showing a screen or pane, opening a screen, also from a saved template, saving the layout of a screen as a template, opening a terminal beside a pane, moving panes and screens, running a command at a shell prompt, pressing keys, writing to an agent, also with a picture of the window or of a pane, reading what a chat or terminal shows, looking at such a picture, waiting, renaming, closing, showing a file, a folder, a web page or changes in a pane, also those from a branch that it names, moving, renaming and downloading files and making folders in an open file explorer, writing below the text of a scratchpad, putting a text into the clipboard, changing settings, connecting and disconnecting a host, and running the commands of the command palette. What a user can reach without saying more SHALL be such a command for the user as well. For an upload into an explorer the user alone SHALL choose the files. Commands that paste, close a window or quit SHALL NOT be among them, and neither SHALL settings that let something run or connect by itself. Adding, changing and removing hosts, keys and updates SHALL stay with the user. A target SHALL be checked when the action is carried out, and SHALL NOT be replaced by another one if it is gone. A message SHALL reach only the conversation with an agent for which it was written.
 
 #### Scenario: The target has gone
 - **WHEN** a pane closes between the request and the action on it
@@ -165,6 +165,24 @@ The assistant SHALL act only by showing a screen or pane, opening a screen, also
 #### Scenario: A template by its name
 - **WHEN** the user asks for the template "Monitoring"
 - **THEN** a new screen opens with its layout and its commands run
+
+#### Scenario: Files that the user names
+- **WHEN** the user asks to move two files into a folder, and one of them has a name that is taken there
+- **THEN** the other one is moved, nothing is replaced, and the assistant learns which one stayed and why
+
+#### Scenario: Files that the user has chosen
+- **WHEN** the user has chosen files in an explorer and asks to download these
+- **THEN** exactly those are downloaded
+
+#### Scenario: Compare with a branch
+- **WHEN** the user asks what has changed from `export`, and the only branch that ends so is `fix/export`
+- **THEN** the review from that branch opens
+- **WHEN** no branch or several could be meant
+- **THEN** nothing opens and the assistant learns which ones there are
+
+#### Scenario: An upload
+- **WHEN** the user asks to upload a file
+- **THEN** the dialog for files opens, and nothing is sent before they have chosen there
 
 #### Scenario: A template of this name exists
 - **WHEN** the user asks to save the screen as "Monitoring" and there is such a template

@@ -18,6 +18,7 @@ pub enum Category {
     Tabs,
     Panes,
     Terminal,
+    Files,
     Voice,
     View,
     Window,
@@ -30,6 +31,7 @@ impl Category {
             Self::Tabs => "Tabs",
             Self::Panes => "Panes",
             Self::Terminal => "Terminal",
+            Self::Files => "Files",
             Self::Voice => "Voice",
             Self::View => "View",
             Self::Window => "Window",
@@ -66,8 +68,6 @@ pub enum Command {
     PreviousTab,
     /// The tabs of all Screens, the one used last first.
     RecentTabs,
-    /// The files that the window has shown of the focused pane's machine.
-    RecentFiles,
     MoveTabRight,
     MoveTabLeft,
     MoveTabToScreen,
@@ -109,8 +109,26 @@ pub enum Command {
     ScrollBottom,
     CopyWorkingDirectory,
     OpenSelectionInViewer,
+    /// The folder of the focused pane, in a file explorer.
+    FileExplorer,
+    /// The files that the window has shown of the focused pane's machine.
+    RecentFiles,
+    /// In the explorer in use, as are the next ones.
+    NewFile,
+    NewFolder,
+    RenameFile,
+    /// Save what is chosen, or the file of the focused pane, on this computer.
+    Download,
+    UploadFiles,
+    UploadFolder,
+    /// Take back the last move or new name of this window.
+    UndoMove,
     /// What Git knows as changed in the folder of the focused pane.
     ReviewChanges,
+    /// The same against a branch or worktree that the user chooses.
+    CompareBranch,
+    /// List only what has changed, or everything again.
+    ChangedFilesOnly,
     /// The field that takes a request in writing, or a spoken one while its
     /// key is held.
     Assistant,
@@ -177,7 +195,6 @@ impl Command {
             NextTab,
             PreviousTab,
             RecentTabs,
-            RecentFiles,
             MoveTabRight,
             MoveTabLeft,
             MoveTabToScreen,
@@ -213,7 +230,18 @@ impl Command {
             ScrollBottom,
             CopyWorkingDirectory,
             OpenSelectionInViewer,
+            FileExplorer,
+            RecentFiles,
+            NewFile,
+            NewFolder,
+            RenameFile,
+            Download,
+            UploadFiles,
+            UploadFolder,
+            UndoMove,
             ReviewChanges,
+            CompareBranch,
+            ChangedFilesOnly,
         ]);
         // The app for Android has no speech.
         if !cfg!(target_os = "android") {
@@ -286,7 +314,6 @@ impl Command {
             NextTab => "tab.next",
             PreviousTab => "tab.previous",
             RecentTabs => "tab.recent",
-            RecentFiles => "file.recent",
             MoveTabRight => "tab.move-right",
             MoveTabLeft => "tab.move-left",
             MoveTabToScreen => "tab.move-to-screen",
@@ -319,7 +346,18 @@ impl Command {
             ScrollBottom => "terminal.scroll-bottom",
             CopyWorkingDirectory => "terminal.copy-directory",
             OpenSelectionInViewer => "terminal.open-viewer",
+            FileExplorer => "file.explorer",
+            RecentFiles => "file.recent",
+            NewFile => "file.new",
+            NewFolder => "file.new-folder",
+            RenameFile => "file.rename",
+            Download => "file.download",
+            UploadFiles => "file.upload",
+            UploadFolder => "file.upload-folder",
+            UndoMove => "file.undo",
             ReviewChanges => "terminal.review-changes",
+            CompareBranch => "file.compare-branch",
+            ChangedFilesOnly => "file.changed-only",
             Assistant => "voice.assistant",
             AskWhenRisky => "voice.ask-when-risky",
             ReviewMessages => "voice.review-messages",
@@ -390,7 +428,6 @@ impl Command {
             NextTab => "Next Tab",
             PreviousTab => "Previous Tab",
             RecentTabs => "Recent Tabs",
-            RecentFiles => "Recent Files",
             MoveTabRight => "Move Tab Right",
             MoveTabLeft => "Move Tab Left",
             MoveTabToScreen => "Move Tab to Screen…",
@@ -423,7 +460,18 @@ impl Command {
             ScrollBottom => "Scroll to Bottom",
             CopyWorkingDirectory => "Copy Working Directory",
             OpenSelectionInViewer => "Open Selection in Viewer",
+            FileExplorer => "File Explorer",
+            RecentFiles => "Recent Files",
+            NewFile => "New File…",
+            NewFolder => "New Folder…",
+            RenameFile => "Rename File or Folder…",
+            Download => "Download",
+            UploadFiles => "Upload Files…",
+            UploadFolder => "Upload Folder…",
+            UndoMove => "Undo Move or Rename",
             ReviewChanges => "Review Changes",
+            CompareBranch => "Compare with Branch or Worktree…",
+            ChangedFilesOnly => "Toggle Changed Files Only",
             Assistant => "Assistant",
             AskWhenRisky => "Assistant: Auto",
             ReviewMessages => "Assistant: Review Messages",
@@ -471,9 +519,7 @@ impl Command {
             | MoveScreenGroupToNewWindow
             | MoveScreenGroupToNextWindow => Category::Screens,
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
-            | RecentTabs | RecentFiles | MoveTabRight | MoveTabLeft | MoveTabToScreen => {
-                Category::Tabs
-            }
+            | RecentTabs | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
             SplitRight
             | SplitDown
             | FocusPane(_)
@@ -503,8 +549,10 @@ impl Command {
             | ScrollTop
             | ScrollBottom
             | CopyWorkingDirectory
-            | OpenSelectionInViewer
-            | ReviewChanges => Category::Terminal,
+            | OpenSelectionInViewer => Category::Terminal,
+            FileExplorer | RecentFiles | NewFile | NewFolder | RenameFile | Download
+            | UploadFiles | UploadFolder | UndoMove | ReviewChanges | CompareBranch
+            | ChangedFilesOnly => Category::Files,
             Assistant | AskWhenRisky | ReviewMessages | AskEveryTime | Dictate => Category::Voice,
             ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | SaveTemplate | Settings
             | CommandPalette | KeyboardShortcuts | ConnectHost => Category::View,
@@ -548,12 +596,22 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | MoveScreenGroupToNextWindow
         | CloseWindow
         | CloseOtherTabs
-        | RecentFiles
         | MinimizeGroup
         | RestoreMinimized
         | CopyWorkingDirectory
         | OpenSelectionInViewer
+        | FileExplorer
+        | RecentFiles
+        | NewFile
+        | NewFolder
+        | RenameFile
+        | Download
+        | UploadFiles
+        | UploadFolder
+        | UndoMove
         | ReviewChanges
+        | CompareBranch
+        | ChangedFilesOnly
         | AskWhenRisky
         | ReviewMessages
         | AskEveryTime

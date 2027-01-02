@@ -49,7 +49,7 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 - **THEN** the window refuses it and never uses it for a read, a shell command or a local destination
 
 ### Requirement: Local file copies
-Only the user's explicit save, download or drag out of the window SHALL write a copy of a file or folder to this computer. A save SHALL write the complete version in view to the place that the user chooses, with a sanitized suggestion for its name. A download SHALL write to the download folder of this computer. What is dragged out SHALL go where the user drops it. None of them SHALL replace an existing file without the system's own question, send a destination to the source service or write to it.
+Only the user's explicit save, download or drag out of the window, or a download of the assistant that has passed its gate (see `assistant`), SHALL write a copy of a file or folder to this computer. A save SHALL write the complete version in view to the place that the user chooses, with a sanitized suggestion for its name. A download SHALL write to the download folder of this computer. What is dragged out SHALL go where the user drops it. None of them SHALL replace an existing file without the system's own question, send a destination to the source service or write to it.
 
 #### Scenario: Save while switching previews
 - **WHEN** the user starts saving a file from a host and another preview arrives before the choice

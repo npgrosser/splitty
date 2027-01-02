@@ -112,10 +112,12 @@ impl Workspace {
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener({
                 let key = key.clone();
-                move |this, event: &MouseDownEvent, _, _| {
-                    if event.button == MouseButton::Right {
-                        this.press_for_menu(&key, None);
-                    }
+                move |this, event: &MouseDownEvent, window, cx| match event.button {
+                    MouseButton::Right => this.press_for_menu(&key, None),
+                    // A press takes the keyboard from the pane that had it. It
+                    // does not have to become a click: a row can be dragged.
+                    MouseButton::Left => this.use_pane(&key, window, cx),
+                    _ => {}
                 }
             }))
             .context_menu(move |menu, _, cx| Self::folder_menu(&owner, &menu_key, menu, cx));
@@ -465,19 +467,15 @@ impl Workspace {
                             |field| field.child(summary),
                         ),
                 )
-                // Nothing to offer outside a repository.
-                .when(
-                    folder.only_changed || changed.count().is_some() || changed.error.is_some(),
-                    |bar| {
-                        let count = changed.count().filter(|count| *count > 0);
-                        bar.child(
-                            action_button(key, Action::Changed, cx)
-                                .when_some(changed.error, |button, error| button.tooltip(error))
-                                .when_some(count, |button, count| button.label(count.to_string()))
-                                .selected(folder.only_changed),
-                        )
-                    },
-                )
+                .when(folder.can_list_changed(), |bar| {
+                    let count = changed.count().filter(|count| *count > 0);
+                    bar.child(
+                        action_button(key, Action::Changed, cx)
+                            .when_some(changed.error, |button, error| button.tooltip(error))
+                            .when_some(count, |button, count| button.label(count.to_string()))
+                            .selected(folder.only_changed),
+                    )
+                })
                 .when(can_write && !folder.only_changed, |bar| {
                     let (owner, key) = (cx.weak_entity(), key.clone());
                     bar.child(

@@ -1,11 +1,13 @@
 //! A directory is an ordinary viewer record. Only this window knows the
 //! current location, its history and the file being skimmed.
+mod commands;
 mod copy;
 pub(super) use copy::Download;
 mod drag;
 pub(crate) use drag::EntryDrag;
 mod menu;
 mod moves;
+pub(in crate::workspace) use moves::{into_folder, Told};
 mod names;
 mod out;
 mod reveal;
@@ -49,10 +51,12 @@ struct Preview {
 pub(in crate::workspace) struct Explorers {
     /// The field for the name of an entry.
     pub(super) naming: Option<names::Naming>,
+    /// What takes the last move or new name back.
+    undo: Option<moves::Undo>,
     lanes: transfer::Lanes,
     /// Where downloads go in a test.
     #[cfg(all(test, feature = "ui-test-support"))]
-    pub(super) downloads: Option<std::path::PathBuf>,
+    pub(in crate::workspace) downloads: Option<std::path::PathBuf>,
 }
 
 impl Explorers {
@@ -206,6 +210,13 @@ impl Folder {
     fn mark(&self, index: usize) -> Option<Mark> {
         let name = &self.items()?.entries.get(index)?.name;
         self.changed.mark(index, name, self.only_changed)
+    }
+
+    /// Whether there is a list of what has changed. Outside a repository there
+    /// is none.
+    fn can_list_changed(&self) -> bool {
+        let changed = &self.changed;
+        self.only_changed || changed.count().is_some() || changed.error.is_some()
     }
 
     /// Only the last commit has the file of this row.

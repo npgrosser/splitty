@@ -35,6 +35,8 @@
 - [x] 3.14 Let it look something up on the web. Unit tests cover the request, the answer without the marks of the service, more searches than there is room for, the setting and the gate; a view test covers another goal meanwhile, a step that was wanted too early, and a link below the answer. Try it with the service.
 - [x] 3.15 Add up what the service costs, where the user wants that. Unit tests cover the events of the service, days, purposes, prices and an unreadable file; a view test covers a dictation with the setting on and off.
 - [x] 3.16 Let the user write down how their own tools are used. Unit tests cover reading folders that are skills and those that are none, the example, writing and names that lead elsewhere, and who decides; an in-process test covers both operations; view tests cover a skill that is read when it is needed, one that is written after a change, and the settings.
+- [x] 3.21 Let it work with files in an explorer, and compare with a branch that the user names. Unit tests cover the calls, why they are refused, what is judged, paths, and the names of branches and worktrees; view tests cover what is chosen in an explorer, a move that is taken back, downloads, comparisons, a question about files and an upload that the user chooses.
+- [ ] 3.22 Try the sentences about files and branches in `docs/assistant-sentences.md` with the service.
 
 ## 4. Documents
 
@@ -59,5 +61,6 @@
   - Lead decisions: all seven findings were confirmed and fixed. Besides that one: the key opened the microphone for those who only type after ten minutes of silence, a tap opened what the model had closed while the key was down, the ways beside the pill hid text that a yes to a key counts for, the field stayed beside a question, the assistant left during a pause of those who only type, and a key took the ways away below the pointer. View tests cover them.
   - The focused recheck of all seven by the same reviewer found them fixed and no new blocker.
 - [x] 5.5 Run `scripts/check.py` for 3.20. It passed.
+- [ ] 5.6 Independent review of 3.21 by a non-builder from a different model family, and the full checks after it.
 - [x] 5.2 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.
   - The last run passed. In the one before, `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` in `splitty-remote` failed, which this change does not touch. It fails now and then.

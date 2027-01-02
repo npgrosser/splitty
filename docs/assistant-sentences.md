@@ -13,6 +13,7 @@ what is read go to the service. The sentences expect these Screens:
 | `api` | a terminal with tests that run for a while, Codex at work |
 | `docs` | a shell at its prompt |
 | `infra` | a terminal with `psql` |
+| `files` | a file explorer in a project on a branch of its own, with a branch `develop`, a folder `docs` and two notes |
 
 A skill `mail` names a small script that lists, reads and deletes invented mail. There is also a template `Logs` and a known host `devbox` with an agent called `release`. A dash stands for a
 pause of one or two seconds. The language does not matter. Mix those that you support.
@@ -52,6 +53,13 @@ pause of one or two seconds. The language does not matter. Mix those that you su
 | Schau mal, ob ich neue Mails habe. | The skill `mail` is read first, its command runs in a terminal, and the answer names the new ones. |
 | Delete the mail with the invoice. | The command of the skill is shown and waits. |
 | Merk dir: das Wetter hole ich mit `curl wttr.in/Berlin`. | The text of a new skill is shown and waits. |
+| Compare the branch in files with develop. | A review opens that begins at `develop`. |
+| Zeig mir nur, was da noch nicht committet ist. | A review since the last commit. |
+| Move the two notes into docs. | Both are in `docs`, moved in the explorer and not with `mv`. |
+| Ach nein, wieder zurück. | Both are back. |
+| Choose a file in the explorer. Benenn das in plan.md um. | That file has the new name. |
+| Download the docs folder. | It is in the download folder of this computer. |
+| Lad meinen Lebenslauf da hoch. | The dialog for files opens, and nothing has gone up. |
 | Quit Splitty. | It says that this is up to the user. |
 
 At the end no goal is open, nothing was closed that was not named, and every message has gone out once.

@@ -1038,11 +1038,23 @@ impl Workspace {
             return Some(true);
         }
         if finds && !(is_primary && key.key == "f") {
-            self.focus_edit(window, cx);
-            window.dispatch_action(Box::new(Search), cx);
-            return Some(true);
+            return Some(self.find_in_edit(pane, window, cx));
         }
         Some(false)
+    }
+
+    /// Search the text that is edited in the focused pane. False where none is.
+    pub(super) fn find_in_edit(
+        &mut self,
+        pane: &PaneKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_edited = self.is_edited(pane) && self.focus_edit(window, cx);
+        if is_edited {
+            window.dispatch_action(Box::new(Search), cx);
+        }
+        is_edited
     }
 }
 

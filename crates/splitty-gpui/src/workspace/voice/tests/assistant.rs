@@ -1,4 +1,5 @@
 //! The assistant in a window.
+mod files;
 use super::super::acts::{Ground, Next};
 use super::super::mode::{Agrees, ASKED, UNANSWERED};
 use super::*;

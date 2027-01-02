@@ -34,7 +34,7 @@ pub(super) struct Recent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Machine {
+pub(super) enum Machine {
     ThisComputer,
     /// As SSH reaches it.
     Host(String),
@@ -249,7 +249,7 @@ impl Workspace {
     }
 
     /// None for a host that has gone meanwhile.
-    fn machine_of(&self, source: SourceId) -> Option<Machine> {
+    pub(super) fn machine_of(&self, source: SourceId) -> Option<Machine> {
         let model = self.model.as_ref()?;
         match model.is_on_this_computer(source) {
             true => Some(Machine::ThisComputer),

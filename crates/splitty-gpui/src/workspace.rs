@@ -5464,6 +5464,21 @@ impl Workspace {
             KeyCommand::CopyWorkingDirectory => self.copy_working_directory(cx),
             KeyCommand::OpenSelectionInViewer => self.open_selection_in_viewer(cx),
             KeyCommand::ReviewChanges => self.review_focused_changes(cx),
+            KeyCommand::FileExplorer
+            | KeyCommand::CompareBranch
+            | KeyCommand::NewFile
+            | KeyCommand::NewFolder
+            | KeyCommand::RenameFile
+            | KeyCommand::Download
+            | KeyCommand::UploadFiles
+            | KeyCommand::UploadFolder
+            | KeyCommand::UndoMove
+            | KeyCommand::ChangedFilesOnly => {
+                if let Some(Err(why)) = self.file_command(command, window, cx) {
+                    self.status = why.into();
+                    cx.notify();
+                }
+            }
             KeyCommand::Assistant => self.toggle_assistant(window, cx),
             KeyCommand::AskWhenRisky | KeyCommand::ReviewMessages | KeyCommand::AskEveryTime => {
                 self.set_asks(command, cx)

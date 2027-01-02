@@ -5,7 +5,7 @@
 //! link is followed only by a click of the user ([`links`]).
 mod changes;
 mod checkout;
-pub(super) use checkout::{Start, Starts};
+pub(super) use checkout::{no_branches, Start, Starts};
 mod diff;
 pub(super) use diff::line_counts;
 mod edit;
@@ -14,7 +14,7 @@ mod folder;
 mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
 pub(crate) use folder::EntryDrag;
-pub(super) use folder::Explorers;
+pub(super) use folder::{into_folder, Explorers, Told};
 pub(super) use links::AwaitedPlace;
 mod trust;
 pub(super) use trust::HtmlTrust;
@@ -414,30 +414,29 @@ impl Shows for Workspace {
 }
 
 impl Workspace {
-    /// Show a file that the chat over `pane` names, as `splitty open` does
-    /// there. `file` tells which one it is from `folder`, where the agent works,
-    /// or else from the folder of the terminal. Whether it is a file.
+    /// Show a file that somebody names in `pane`, as `splitty open` does there.
+    /// `file` tells which one it is from `folder`, where an agent works, or else
+    /// from the folder of the terminal. Whether it is a file.
     pub(super) fn open_file(
         &mut self,
-        pane: &TerminalToken,
+        source: SourceToken,
+        pane: &str,
         folder: Option<String>,
         file: impl FnOnce(Option<&str>) -> Option<LinkedFile>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let source = pane.source_token();
         let Some(model) = self.model_for_source(source.source_id()) else {
             return false;
         };
-        let folder = folder.or_else(|| super::transfer::pane_cwd(model, pane.pane_id()));
-        let Some((file, screen)) = file(folder.as_deref()).zip(model.screen_for(pane.pane_id()))
-        else {
+        let folder = folder.or_else(|| super::transfer::pane_cwd(model, pane));
+        let Some((file, screen)) = file(folder.as_deref()).zip(model.screen_for(pane)) else {
             return false;
         };
         let screen = screen.to_owned();
         let command = Command::OpenFile {
             tab: FileTab::Shown,
             screen: screen.clone(),
-            pane: pane.pane_id().to_owned(),
+            pane: pane.to_owned(),
             path: file.path.clone(),
         };
         self.await_place(source, &screen, file, cx);
@@ -445,6 +444,13 @@ impl Workspace {
         self.presence.wrote();
         self.send_captured(source, command, cx);
         true
+    }
+
+    /// Whether a pane shows what it is about, or why it cannot.
+    pub(super) fn has_been_read(&self, pane: &PaneKey) -> bool {
+        self.viewers.get(pane).is_none_or(|entry| {
+            entry.folder.is_some() || entry.shown.is_some() || entry.failure.is_some()
+        })
     }
 
     /// Saves or copies the picture of a pane without opening it.

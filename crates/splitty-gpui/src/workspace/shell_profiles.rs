@@ -174,7 +174,7 @@ mod view_tests {
                 let workspace = view.read(cx);
                 let picker = workspace.profile_picker.as_ref().unwrap();
                 assert_eq!(
-                    workspace.explorer_path(&picker.source).as_deref(),
+                    workspace.explorer_path(&picker.source, cx).as_deref(),
                     Some("/work/project")
                 );
             });
@@ -630,14 +630,13 @@ impl Workspace {
 
     // A shell may have reported a new cwd while the menu was open.
     // Keep the captured pane and session, but look up their path at activation.
-    fn explorer_path(&self, source: &ProfileSource) -> Option<String> {
+    fn explorer_path(&self, source: &ProfileSource, cx: &App) -> Option<String> {
         let model = self.selected_model()?;
         if !source.files || !model.folders_supported() || model.source_token() != source.owner {
             return None;
         }
         let directory = self
-            .viewer_directory(&model.pane_key(&source.shown))
-            .or_else(|| transfer::pane_cwd(model, &source.shown))
+            .folder_of(&model.pane_key(&source.shown), cx)
             .or_else(|| transfer::pane_cwd(model, source.route.as_ref()?.pane_id()))
             .filter(|path| splitty_client_core::workspace::viewer_path_is_valid(path))
             .unwrap_or_else(|| "/".into());
@@ -648,7 +647,7 @@ impl Workspace {
         let Some(picker) = &self.profile_picker else {
             return;
         };
-        let Some(path) = self.explorer_path(&picker.source) else {
+        let Some(path) = self.explorer_path(&picker.source, cx) else {
             return;
         };
         let source = picker.source.owner;

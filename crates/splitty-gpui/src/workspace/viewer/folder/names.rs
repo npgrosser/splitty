@@ -195,10 +195,9 @@ impl Workspace {
         action: Arrange,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let link = self
-            .folder_link(key, cx)
-            .ok_or("The host is not connected")?;
-        let (pane, id) = (key.clone(), Uuid::new_v4());
+        let link = self.folder_link(key, cx);
+        let (at, link) = (self.arranges_at(key).zip(link)).ok_or("The host is not connected")?;
+        let id = Uuid::new_v4();
         if let Some(naming) = &mut self.explorers.naming {
             naming.arranges = Some(id);
         }
@@ -221,7 +220,7 @@ impl Workspace {
                         if naming.is_some() {
                             this.explorers.naming = None;
                         }
-                        this.arranged(&pane, &result.unwrap_or_default(), cx);
+                        this.arranged(&at, &result.unwrap_or_default().done, cx);
                     }
                 }
                 cx.notify();

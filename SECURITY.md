@@ -141,13 +141,15 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   memory of the app.
 - **Arranging files** in an explorer takes the same way: only the window that
   shows the folder can move, rename or create entries, and only the user's drop,
-  name or choice makes it ask. Nothing is replaced or deleted by it, except that
+  name, choice or command makes it ask, or the assistant of that window once its
+  gate has let the step through. Nothing is replaced or deleted by it, except that
   on a file system without an exclusive rename another program can take the name
   in the moment between the look and the rename.
 - **Transfers of an explorer** start with a drop, a paste or a choice of the user
-  in it. An upload goes to the machine of that explorer alone and replaces only
-  the files that the user was asked about, in the version that they had then.
-  Links are not followed. A download writes a new file or folder into the download
+  in it. The assistant can start a download, and never names what is uploaded: it
+  only opens the dialog of the system. An upload goes to the machine of that
+  explorer alone and replaces only the files that the user was asked about, in the
+  version that they had then. Links are not followed. A download writes a new file or folder into the download
   folder; the names in it come from the host and are made safe for this computer
   first, so that none of them leads out of it.
 - **Drags out of the window** offer a copy and nothing else, and only of what the

@@ -509,7 +509,9 @@ impl Workspace {
         {
             return panel.update(cx, |panel, cx| panel.open_find(window, cx));
         }
-        self.start_field(&key, false, window, cx)
+        self.find_in_edit(&key, window, cx)
+            || self.find_in_folder(&key, window, cx)
+            || self.start_field(&key, false, window, cx)
     }
 
     pub(super) fn path_label(

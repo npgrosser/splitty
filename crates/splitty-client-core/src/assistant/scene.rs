@@ -95,6 +95,16 @@ pub enum Content {
         is_busy: bool,
         state: Option<String>,
     },
+    /// A folder, and what the user can do with the files in it.
+    Explorer {
+        directory: String,
+        /// The first ones of those that the user has chosen there, and how many
+        /// there are besides.
+        chosen: Vec<String>,
+        more: usize,
+        /// It lists only what Git knows as changed, at any depth.
+        only_changed: bool,
+    },
     Document {
         title: String,
     },
@@ -153,6 +163,11 @@ impl Ids {
 /// Text of a program or a user in one line, in quotes of its own.
 pub(super) fn quoted(text: &str) -> String {
     shortened(text, MAX_TITLE)
+}
+
+/// The same for a path, of which the end counts as well.
+pub(super) fn one_path(path: &str) -> String {
+    shortened(path, MAX_FOLDER)
 }
 
 fn shortened(text: &str, most: usize) -> String {
@@ -320,6 +335,10 @@ impl Scene {
             Content::Terminal { title, .. } => {
                 (title.is_none().then_some("Terminal"), title.as_deref())
             }
+            Content::Explorer { directory, .. } => {
+                let folder = directory.rsplit('/').find(|part| !part.is_empty());
+                (Some("File Explorer"), folder.or(Some(directory.as_str())))
+            }
             Content::Document { title } => (None, Some(title.as_str())),
         };
         let parts = what.into_iter().chain(title).chain([screen.name.as_str()]);
@@ -336,6 +355,7 @@ impl Scene {
             Some(Content::Terminal { title, .. }) => {
                 title.clone().unwrap_or_else(|| "the terminal".into())
             }
+            Some(Content::Explorer { .. }) => "the file explorer".into(),
             Some(Content::Document { title }) => title.clone(),
             None => "a pane that is gone".into(),
         }
@@ -356,7 +376,7 @@ impl Scene {
         };
         let title = match &pane.content {
             Content::Agent { title, .. } => title.as_deref(),
-            Content::Terminal { .. } | Content::Document { .. } => None,
+            Content::Terminal { .. } | Content::Explorer { .. } | Content::Document { .. } => None,
         };
         let host = screen.host.as_deref().unwrap_or("this computer");
         let mut parts: Vec<_> = title
@@ -387,7 +407,7 @@ impl Scene {
 
 impl Content {
     pub(super) fn describe(&self) -> String {
-        let folder = |path: &str| format!("in {}", shortened(path, MAX_FOLDER));
+        let folder = |path: &str| format!("in {}", one_path(path));
         let mut parts = Vec::new();
         match self {
             Self::Agent {
@@ -417,6 +437,21 @@ impl Content {
                     (false, _) => "at its shell prompt".into(),
                 });
                 parts.extend(state.clone());
+            }
+            Self::Explorer {
+                directory,
+                chosen,
+                more,
+                only_changed,
+            } => {
+                parts.push(format!("file explorer {}", folder(directory)));
+                parts.extend(only_changed.then(|| "lists only changed files".into()));
+                if !chosen.is_empty() {
+                    let names: Vec<_> = chosen.iter().map(|name| one_path(name)).collect();
+                    let more = (*more > 0).then(|| format!(" and {more} more"));
+                    let more = more.unwrap_or_default();
+                    parts.push(format!("the user has chosen {}{more}", names.join(" ")));
+                }
             }
             Self::Document { title } => parts.push(format!("document {}", quoted(title))),
         }

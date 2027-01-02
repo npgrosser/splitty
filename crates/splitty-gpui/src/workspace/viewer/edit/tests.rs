@@ -290,6 +290,28 @@ fn a_file_is_changed_and_saved_on_the_users_command_alone() {
     });
 }
 
+/// viewer-panes, Commands For Files: the command from the palette opens the same
+/// search as the key does in the field.
+#[test]
+fn the_command_to_find_searches_a_text_that_is_edited() {
+    with_file(PATH, b"one\ntwo\n", true, |desk| {
+        desk.clicks("viewer-edit");
+        desk.update(|view, window, cx| {
+            view.run_command(crate::workspace::KeyCommand::Find, window, cx)
+        });
+        desk.goes_on();
+        desk.types("two");
+        assert_eq!(
+            desk.text().unwrap(),
+            "one\ntwo\n",
+            "it goes into the search"
+        );
+        desk.presses("escape");
+        desk.types("# ");
+        assert!(desk.text().unwrap().contains("# "));
+    });
+}
+
 /// viewer-panes, Opening A File At A Place: the editor stays, and its cursor
 /// goes to the line.
 #[test]

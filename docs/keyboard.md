@@ -62,7 +62,7 @@ Reset All restores the shortcuts and keeps this choice.
 
 ## Find and file paths
 
-Find in Pane follows the active terminal, chat or document. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path, and `Ctrl+S` (`⌘S`) saves a copy on this computer. While you edit a file, `Ctrl+S` saves it, and all other keys without a shortcut of Splitty go to the text.
+Find in Pane follows the active terminal, chat or document. In a file explorer it filters the list. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path, and `Ctrl+S` (`⌘S`) saves a copy on this computer. While you edit a file, `Ctrl+S` saves it, and all other keys without a shortcut of Splitty go to the text.
 
 ## Recent tabs and files
 
@@ -90,10 +90,15 @@ These keys work while the list of a file explorer has the focus. On macOS `⌘` 
 | `Shift+↑`, `Shift+↓` | Choose several entries |
 | `Ctrl+A` | Choose all entries. Where the preview shows text it selects that, unless several entries are chosen |
 | `F2` | Rename |
+| `Ctrl+F` | Filter the list, and show all of it again |
 | `Ctrl+V` | Upload the files that were copied in another program |
 | `Ctrl+E`, on macOS as well | Recent files |
 | `F5` | Refresh |
 | `Esc` | Let go of what is chosen, then close the preview |
+
+The commands of the group *Files* below do most of this and more from any pane, in the
+explorer beside it. They have no default keys. [Files and
+editors](files-and-editors.md#with-the-command-palette) describes them.
 
 ## Arrange mode
 
@@ -150,7 +155,6 @@ receives those keys.
 | Next Tab | `tab.next` | `Alt+PageDown` | `⌘PageDown` |
 | Previous Tab | `tab.previous` | `Alt+PageUp` | `⌘PageUp` |
 | Recent Tabs | `tab.recent` | `Alt+E` | `⌘E` |
-| Recent Files | `file.recent` | none | none |
 | Move Tab Right | `tab.move-right` | `Alt+Shift+PageDown` | `⇧⌘PageDown` |
 | Move Tab Left | `tab.move-left` | `Alt+Shift+PageUp` | `⇧⌘PageUp` |
 | Move Tab to Screen… | `tab.move-to-screen` | `Alt+Shift+M` | `⇧⌘M` |
@@ -197,7 +201,23 @@ receives those keys.
 | Scroll to Bottom | `terminal.scroll-bottom` | `Shift+End` | `⇧End` |
 | Copy Working Directory | `terminal.copy-directory` | none | none |
 | Open Selection in Viewer | `terminal.open-viewer` | none | none |
+
+### Files
+
+| Command | Identifier | Linux, Windows | macOS |
+|---|---|---|---|
+| File Explorer | `file.explorer` | none | none |
+| Recent Files | `file.recent` | none | none |
+| New File… | `file.new` | none | none |
+| New Folder… | `file.new-folder` | none | none |
+| Rename File or Folder… | `file.rename` | none | none |
+| Download | `file.download` | none | none |
+| Upload Files… | `file.upload` | none | none |
+| Upload Folder… | `file.upload-folder` | none | none |
+| Undo Move or Rename | `file.undo` | none | none |
 | Review Changes | `terminal.review-changes` | none | none |
+| Compare with Branch or Worktree… | `file.compare-branch` | none | none |
+| Toggle Changed Files Only | `file.changed-only` | none | none |
 
 ### Voice
 

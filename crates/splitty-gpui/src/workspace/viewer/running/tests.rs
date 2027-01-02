@@ -1,5 +1,6 @@
 //! Running documents in a window, in an engine that only notes what it is told.
 mod changes;
+mod commands;
 mod comparisons;
 mod files;
 use super::super::{Shown, RENDER_LIMIT, REREAD};

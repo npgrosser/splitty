@@ -23,19 +23,16 @@ pub(in crate::workspace) struct Starts {
     key: PaneKey,
     /// The connection that was asked.
     source: SourceToken,
-    /// The branch that is checked out. It is nothing to compare with.
+    /// The branch that is checked out, where the pane knows it. It is nothing to
+    /// compare with.
     branch: Option<String>,
-    is_review: bool,
     found: Option<Result<Choices, String>>,
     _answer: Task<()>,
 }
 
 impl Starts {
     pub(in crate::workspace) fn asks_for(&self) -> &'static str {
-        match self.is_review {
-            true => "Type the name of a branch or a folder…",
-            false => "Type the name of a branch…",
-        }
+        "Type the name of a branch or a folder…"
     }
 
     /// What the list says while it is empty.
@@ -43,7 +40,7 @@ impl Starts {
         match &self.found {
             None => "Reading the branches…",
             Some(Ok(_)) => "No branch has this name",
-            Some(Err(_)) => "Git could not read the branches",
+            Some(Err(code)) => no_branches(code),
         }
     }
 
@@ -52,8 +49,7 @@ impl Starts {
             return Vec::new();
         };
         let start = |start| PaletteCommand::Start(self.key.clone(), self.source, start);
-        let worktrees = found.worktrees.iter().filter(|_| self.is_review);
-        let worktrees = worktrees.map(|worktree| PaletteEntry {
+        let worktrees = found.worktrees.iter().map(|worktree| PaletteEntry {
             label: worktree
                 .branch
                 .clone()
@@ -74,7 +70,26 @@ impl Starts {
     }
 }
 
-/// What a pane compares.
+/// Why there is no list of branches.
+pub(in crate::workspace) fn no_branches(code: &str) -> &'static str {
+    match code {
+        "not_a_repository" => "This folder is in no Git repository",
+        _ => "Git could not read the branches",
+    }
+}
+
+/// What shows it when a pane compares with something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shows {
+    /// The review itself.
+    Review,
+    /// The marks of the explorer.
+    Marks,
+    /// A review that opens: the pane compares nothing yet.
+    Another,
+}
+
+/// What a pane compares, or would compare.
 struct Compared {
     screen: String,
     source: SourceToken,
@@ -84,7 +99,7 @@ struct Compared {
     base: Option<Option<String>>,
     /// What the changes in view say about that.
     standing: Option<Standing>,
-    is_review: bool,
+    shows: Shows,
 }
 
 fn commits(count: u32) -> String {
@@ -188,8 +203,6 @@ struct StartMenu {
     /// The one that counts, if it is one of a branch.
     current: Option<Option<String>>,
     others: Vec<String>,
-    /// A review can be one of another worktree as well.
-    is_review: bool,
 }
 
 impl StartMenu {
@@ -206,13 +219,10 @@ impl StartMenu {
                 })
         };
         let (owner, key) = (self.owner.clone(), self.key.clone());
-        let pick = match self.is_review {
-            true => "Other Branch or Worktree…",
-            false => "Other Branch…",
-        };
-        let pick = PopupMenuItem::new(pick).on_click(move |_, window, cx| {
-            let _ = owner.update(cx, |this, cx| this.pick_start(&key, window, cx));
-        });
+        let pick =
+            PopupMenuItem::new("Other Branch or Worktree…").on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| this.pick_start(&key, window, cx));
+            });
         let menu = menu.item(entry("Whole Branch".into(), None));
         let others = self.others.iter().chain(named);
         others
@@ -243,7 +253,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn compares_branches(&self, key: &PaneKey) -> bool {
+    pub(in crate::workspace) fn compares_branches(&self, key: &PaneKey) -> bool {
         let model = self.model.as_ref();
         model.is_some_and(|model| model.compares_branches(key.source_id()))
     }
@@ -251,13 +261,13 @@ impl Workspace {
     fn compared(&self, key: &PaneKey) -> Option<Compared> {
         let (screen, source, record) = self.viewer_record(key)?;
         let entry = self.viewers.get(key);
-        let (directory, base, standing, is_review) = match record.source.comparison() {
+        let (directory, base, standing, shows) = match record.source.comparison() {
             Some(comparison) => {
                 let view = entry.and_then(|entry| entry.diff.as_ref());
                 let standing = view.map(|view| view.heading.standing.clone());
                 let base = comparison.branch.then(|| comparison.base.clone());
                 let standing = standing.filter(|_| comparison.branch);
-                (comparison.directory.clone(), base, standing, true)
+                (comparison.directory.clone(), base, standing, Shows::Review)
             }
             None => {
                 let entry = entry?;
@@ -270,7 +280,7 @@ impl Workspace {
                 // After a failure only the choice says what was compared.
                 let standing = entry.standing.clone();
                 let standing = standing.filter(|_| folder.changed.error.is_none());
-                (directory, Some(base), standing, false)
+                (directory, Some(base), standing, Shows::Marks)
             }
         };
         Some(Compared {
@@ -279,8 +289,25 @@ impl Workspace {
             directory,
             base,
             standing,
-            is_review,
+            shows,
         })
+    }
+
+    /// The same for a pane that compares nothing yet: a review of its folder.
+    fn comparable(&self, key: &PaneKey, cx: &App) -> Option<Compared> {
+        let another = || {
+            let model = self.model_for_source(key.source_id())?;
+            let source = self.execution_token(key.source_id())?;
+            Some(Compared {
+                screen: model.screen_for(key.pane_id())?.to_owned(),
+                source,
+                directory: self.folder_of(key, cx)?,
+                base: None,
+                standing: None,
+                shows: Shows::Another,
+            })
+        };
+        self.compared(key).or_else(another)
     }
 
     /// The branch that a review shows, and what it compares with. `name` is the
@@ -370,7 +397,7 @@ impl Workspace {
 
     /// Opens the review of the branch in a folder pane, from where its marks
     /// begin if that is another branch.
-    fn review_of(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn review_of(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
         let Some(compared) = self.compared(key) else {
             return;
         };
@@ -424,7 +451,6 @@ impl Workspace {
             key: key.clone(),
             others: others.unwrap_or_default(),
             current: compared.base,
-            is_review: compared.is_review,
         };
         Some(
             button
@@ -444,7 +470,10 @@ impl Workspace {
         start: Start,
         cx: &mut Context<Self>,
     ) {
-        if self.compared(key).is_some_and(|it| it.source == source) {
+        if self
+            .comparable(key, cx)
+            .is_some_and(|it| it.source == source)
+        {
             return self.start_at(key, start, cx);
         }
         self.status = "The connection has changed; open the list again".into();
@@ -453,21 +482,25 @@ impl Workspace {
 
     /// Has a pane compare with something else.
     fn start_at(&mut self, key: &PaneKey, start: Start, cx: &mut Context<Self>) {
-        let Some(compared) = self.compared(key) else {
+        let Some(compared) = self.comparable(key, cx) else {
             return;
         };
         let (screen, pane) = (compared.screen, key.pane_id().to_owned());
-        let command = match start {
-            Start::Branch(base) if compared.is_review => {
-                Command::SetComparison { screen, pane, base }
+        let (directory, base) = match (start, compared.shows) {
+            (Start::Branch(base), Shows::Review) => {
+                let set = Command::SetComparison { screen, pane, base };
+                self.presence.wrote();
+                return self.send_captured(compared.source, set, cx);
             }
-            Start::Branch(base) => return self.mark_since(key, base, cx),
-            Start::Worktree(directory) => Command::OpenDiff {
-                screen,
-                pane,
-                directory,
-                base: None,
-            },
+            (Start::Branch(base), Shows::Marks) => return self.mark_since(key, base, cx),
+            (Start::Branch(base), Shows::Another) => (compared.directory, base),
+            (Start::Worktree(directory), _) => (directory, None),
+        };
+        let command = Command::OpenDiff {
+            screen,
+            pane,
+            directory,
+            base,
         };
         self.presence.wrote();
         self.send_captured(compared.source, command, cx);
@@ -486,10 +519,33 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lists the branches, and for a review the other worktrees, of the
-    /// repository that a pane shows.
+    /// Has the focused pane compare with what the user chooses. The error is for
+    /// the user.
+    pub(in crate::workspace) fn compare_focused(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let model = self.selected_model();
+        let key = model.and_then(|model| Some(model.pane_key(model.focused_pane()?)));
+        let key = key.ok_or("Open a terminal or a folder first")?;
+        if !self.compares_branches(&key) {
+            return Err("The Splitty on that computer is too old for this");
+        }
+        if self.viewer_wait(&key).is_some() {
+            return Err("A review of this comparison is awaited");
+        }
+        if self.comparable(&key, cx).is_none() {
+            return Err("The working directory is not known");
+        }
+        self.pick_start(&key, window, cx);
+        Ok(())
+    }
+
+    /// Lists the branches and the other worktrees of the repository that a pane
+    /// is in.
     fn pick_start(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(compared) = self.compared(key) else {
+        let Some(compared) = self.comparable(key, cx) else {
             return;
         };
         let (reply, mut answer) = mpsc::channel(1);
@@ -511,7 +567,6 @@ impl Workspace {
             key: key.clone(),
             source: compared.source,
             branch: compared.standing.and_then(|standing| standing.branch),
-            is_review: compared.is_review,
             found: None,
             _answer: waiting,
         };
@@ -572,7 +627,10 @@ impl Workspace {
         key: &PaneKey,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let base = self.compared(key).filter(|it| it.is_review)?.base?;
+        let base = self
+            .compared(key)
+            .filter(|it| it.shows == Shows::Review)?
+            .base?;
         let is_of_other = base.as_deref() != Some(LAST_COMMIT);
         let can_change = self.compares_branches(key) && self.viewer_wait(key).is_none();
         (is_of_other && can_change).then(|| {

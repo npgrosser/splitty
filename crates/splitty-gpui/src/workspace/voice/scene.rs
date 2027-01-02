@@ -10,6 +10,9 @@ use splitty_client_core::workspace::{
     PaneKey, ProgramState, ScreenState, SourceStatus, ViewerSource,
 };
 
+/// So many names of what is chosen in an explorer tell what it is about.
+const MAX_CHOSEN: usize = 5;
+
 /// A folder as a shell there takes it, without the name of the user: the home
 /// of a user is `~`.
 pub(super) fn folder(path: &str) -> String {
@@ -154,6 +157,15 @@ impl Workspace {
         let mut panes = state.panes.iter();
         let pane = panes.find(|(id, _)| id.as_str() == key.pane_id());
         let pane = pane.map(|(_, pane)| pane);
+        if let Some(directory) = self.folder_path(key) {
+            let all = self.chosen_entries(key);
+            return Content::Explorer {
+                directory: folder(directory),
+                more: all.len().saturating_sub(MAX_CHOSEN),
+                chosen: all.into_iter().take(MAX_CHOSEN).map(Into::into).collect(),
+                only_changed: self.lists_only_changed(key),
+            };
+        }
         let viewer = pane.and_then(|pane| pane.viewer.as_ref());
         if let Some(viewer) = viewer {
             let title = match &viewer.source {
@@ -167,7 +179,9 @@ impl Workspace {
         let title = pane.and_then(|pane| pane.title.as_deref());
         let title = title.map(|title| split_title_icon(title).1.trim());
         let title = title.filter(|title| !title.is_empty()).map(hosts::display);
-        let directory = pane.and_then(|pane| pane.cwd.as_deref().map(folder));
+        let directory = self.folder_of(key, cx);
+        let directory = directory.or_else(|| pane.and_then(|pane| pane.cwd.clone()));
+        let directory = directory.as_deref().map(folder);
         let agent = self.panes.get(key);
         let agent = agent.and_then(|view| self.agent_told(view, cx));
         if let Some((name, state)) = agent {

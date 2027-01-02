@@ -32,7 +32,10 @@ the price of its tasks and checks. With a plan both take a little longer.
 - run commands and press keys in terminals, also on your hosts
 - write to your agents, such as Codex and Claude Code, also with a screenshot
 - save a screen as a template, and open templates
-- show files, web pages and the changes in a project
+- show files, folders, web pages and the changes in a project, also
+  [compared with another branch](files-and-editors.md#review-changes)
+- move, rename and download files in a [file explorer](files-and-editors.md#browse-a-folder-in-the-desktop-app),
+  and make folders
 - connect to your hosts and disconnect
 - change how Splitty looks
 - run every other command of the [command palette](keyboard.md#default-keys), such as
@@ -53,6 +56,8 @@ Press **Alt+S** (macOS: **⌥⌘S**) and say or type what you want:
 - "Save this as Monitoring."
 - "Show me every screen for two seconds."
 - "Send Codex a screenshot of the dev server and ask what is wrong there."
+- "Compare this with develop."
+- "Download the logs folder from devbox."
 - "Remind me of the build in ten minutes."
 - "That's all, thanks." This closes it.
 
@@ -198,6 +203,11 @@ on a host, and no links: copy a skill instead. Write no password into it, since 
 and *Back to …* takes you back. While you type, it waits. It never
 types behind a line that you have begun.
 
+**Files.** It works with them in a file explorer and opens one where there is none, so
+you see what happens. Nothing is replaced or deleted that way, and "take that back"
+undoes the last move or new name. You can also choose files there yourself and say
+"move these into docs". For an upload it opens the dialog, and you choose the files.
+
 **Hosts.** It knows your hosts and the screens that ran there. For a host that
 is not connected it connects first, in the panel where SSH can ask you for a
 password.
@@ -207,7 +217,7 @@ password.
 | | Goes to OpenAI |
 | --- | --- |
 | Your words | what you say while it listens, without the silence between, or what you type |
-| Its knowledge | names of screens and hosts, titles, folders, states of agents and programs, templates and their commands, how Splitty looks |
+| Its knowledge | names of screens and hosts, titles, folders, states of agents and programs, templates and their commands, a few names of files that you have chosen in a file explorer, names of branches when it compares with one, how Splitty looks |
 | Reading | what a chat or terminal shows, after you have allowed it |
 | Skills | the name and the description of each one, and all of one when it is used |
 | Looking | a picture with all that is in view there, also what you have not sent yet, after you have allowed reading |

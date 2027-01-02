@@ -28,9 +28,11 @@ Splitty shows the offer with **Save** and **Dismiss** in the windows that show t
 
 ## Browse a folder in the desktop app
 
-Choose **File explorer** from the arrow beside **+** in a tab group. It opens
-a tab in the current folder on that terminal’s host. If the shell has yet to
-report a working directory, the explorer starts at `/`. Opening a directory
+Choose **File explorer** from the arrow beside **+** in a tab group, or run *File
+Explorer* from the command palette. It opens a tab in the current folder on that
+terminal’s host. In the chat of an agent that is the folder in which the agent
+works, such as a worktree. If the shell has yet to report a working directory, the
+explorer starts at `/`. Opening a directory
 path in a viewer also shows the explorer. The command `splitty open` still
 sends directory arguments to the configured external editor.
 
@@ -83,7 +85,9 @@ Drag entries onto a folder, onto the button for the parent folder or into
 another explorer of the same machine. A folder that you rest on during a drag
 opens. F2 gives an entry another name. Nothing is ever replaced: an entry whose
 name is taken stays where it is, and the notice says so. **Undo** in the notice
-takes a move or a new name back.
+takes a move or a new name back. After that the command *Undo Move or Rename* still
+does it for the last one, as long as the window is open. Run a second time, it moves
+the entries again.
 
 Drop an entry onto a terminal of the same machine to insert its path there.
 
@@ -110,6 +114,15 @@ terminal for both.
   ends its transfers. Files above 512 MiB are not transferred.
 
 A host needs a current Splitty for both, and for moving and renaming.
+
+### With the command palette
+
+*New File…*, *New Folder…*, *Rename File or Folder…*, *Download*, *Upload Files…*,
+*Upload Folder…*, *Undo Move or Rename* and *Toggle Changed Files Only* do what the
+buttons and the context menu do. They also work from a terminal beside the explorer. With
+several explorers in view, click into the one that you mean first. None has a key at
+first, and you can [give them one](keyboard.md#changing-keys). With an explorer in
+focus, *Find in Pane* filters its list. The [assistant](assistant.md) can do this too.
 
 ## View files in Splitty: `splitty open`
 
@@ -236,7 +249,9 @@ other comparisons open with these commands.
 
 The bar of the review of a branch names the branch and what it is compared with, such as **since
 main**. Click that to compare with another branch, to see only what is not committed, or to open the
-review of another worktree of the repository in a tab of its own. Your comments stay. Above the list of
+review of another worktree of the repository in a tab of its own. Your comments stay. *Compare with
+Branch or Worktree…* in the command palette does the same. From a terminal, a file or the chat of an
+agent it opens the review, and in an explorer it changes what the marks are about. Above the list of
 files stands how many commits the branch has and how far the other one has gone on. Those later
 changes are not in the review. When your local `main` has everything already, the review says so
 and offers `origin/main`.

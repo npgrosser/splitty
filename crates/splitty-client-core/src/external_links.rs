@@ -233,6 +233,15 @@ fn located(name: &str, folder: Option<&str>) -> Option<String> {
     resolved(name, folder)
 }
 
+/// The absolute path that somebody means who is in `folder`. `~` is the home
+/// there.
+pub fn path_from(name: &str, folder: &str) -> Option<String> {
+    match name {
+        "~" => home(folder).map(str::to_owned),
+        name => resolved(name, Some(folder)),
+    }
+}
+
 /// A path as an absolute one, from `folder` where it is relative.
 fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
     let folder = folder.filter(|folder| folder.starts_with('/'));
@@ -444,6 +453,29 @@ mod tests {
             file("/root/a.md", None)
         );
         assert_eq!(linked_file("/w/a.md", None), file("/w/a.md", None));
+    }
+
+    #[test]
+    fn a_path_is_meant_from_a_folder() {
+        let folder = "/home/me/app";
+        for (name, path) in [
+            ("a.md", Some("/home/me/app/a.md")),
+            ("a b:12", Some("/home/me/app/a b:12")),
+            (".", Some(folder)),
+            ("docs/", Some("/home/me/app/docs")),
+            ("..", Some("/home/me")),
+            ("../../../x", Some("/x")),
+            ("~", Some("/home/me")),
+            ("~/x", Some("/home/me/x")),
+            ("/", Some("/")),
+            ("/w/a.md", Some("/w/a.md")),
+            ("../../../../x", None),
+            ("a\\b", None),
+            ("a\u{202e}b", None),
+        ] {
+            assert_eq!(path_from(name, folder).as_deref(), path, "{name}");
+        }
+        assert_eq!(path_from("~", "/srv"), None);
     }
 
     #[test]
