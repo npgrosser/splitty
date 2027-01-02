@@ -150,14 +150,20 @@ async fn hosts_that_are_not_back_yet_are_left_to_the_next_application() {
             WindowPresenceCell::default(),
             hosts.map(String::from).into(),
         ));
-        loop {
-            if let Update::Workspace(model) = next(&mut updates).await {
-                let is_ready = model.local_source().catalog_initialized();
-                if is_ready && model.hosts().count() == opened {
-                    break;
+        // The first hosts can be there before the catalog is. Updates go on
+        // meanwhile, so the wait has an end of its own.
+        let opens = async {
+            loop {
+                if let Update::Workspace(model) = next(&mut updates).await {
+                    let is_ready = model.local_source().catalog_initialized();
+                    if is_ready && model.hosts().count() >= opened {
+                        break;
+                    }
                 }
             }
-        }
+        };
+        let opens = tokio::time::timeout(Duration::from_secs(30), opens).await;
+        opens.expect("the hosts are being opened");
         for client in state.client_state.clients.lock().unwrap().values() {
             client.sender.close();
         }
