@@ -767,6 +767,13 @@ Hardening candidates, not open holes.
   with very large branches only. Next check: measure a release build. Possible fix: keep the last patch of a connection
   until its last part has been read.
 
+- **A tracked file that cannot be read fails the whole comparison** (2027-01-02, `compare-with-branch`, and as old as
+  comparisons). `git diff` ends with an error at a changed file of the index that the service may not read, such as
+  one that a container has written as root. The review then says that Git failed and shows no other file, and a chat
+  has no numbers. The marks in the explorer still work, and new files and folders that cannot be read are only named
+  or counted. Check: commit a file, change it, take away the right to read it and open the review. Possible fix: ask
+  for the changed names first, leave out with a pathspec what cannot be opened, and name it.
+
 - **Names that only Windows makes difficult for a transfer** (2027-01-02, `transfer-files-in-explorer`, measured on
   Windows). In `\\wsl.localhost` a `:` in a name arrives as U+F03A, and a file chosen there is uploaded with that
   character. Names that end in a dot or a space fail one by one with "It is no longer there", and a named pipe passes
