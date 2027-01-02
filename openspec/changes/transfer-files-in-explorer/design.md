@@ -40,6 +40,7 @@ What is dragged or chosen arrives complete or not at all, under its own name, an
 - A promise is a list of entries and a way to read them. On Windows it is a data object with `FileGroupDescriptorW` and `FileContents`, on macOS a file promise. Both are asked from threads that are not the window's, and their reads use the same ranges as a download.
 - The window's thread never waits for a promise. The worker that answers its reads also fills the window's bounded queue of updates and waits when that is full, so a window that waits while a terminal prints would wait for ever.
 - `DoDragDrop` runs its own message loop. It starts from the message queue, never inside a GPUI callback, because the window's callbacks run while it lasts.
+- A drag that comes back over its window is again what it was there, so that it can still end in another folder. On macOS only one of files of this computer does.
 - The system is only offered a copy.
 
 ### Ownership

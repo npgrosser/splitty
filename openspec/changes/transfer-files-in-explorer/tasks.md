@@ -15,7 +15,7 @@
 - [x] 3.1 Download from the menu. A view test covers a folder with what was left out.
 - [x] 3.2 Upload by a drop, the clipboard and a dialog, with the question about files that are there, the progress and *Cancel*. View tests cover the folder under the pointer, every answer, a lost connection and an older service.
 - [x] 3.3 Drag entries out of the window. Unit tests cover what a promise keeps and a copy that the user gives up. `tests/drag_out.rs` drags files out of a real window into Explorer and into a program that reads them within its drop, on a desktop that nobody sees, in place of an in-process test because the other side is another process.
-- [ ] 3.4 Try it on Windows with a folder in WSL and on a host, and the drag out on macOS.
+- [ ] 3.4 Try it on Windows with a folder in WSL and on a host, and the drag out on macOS. With a mouse in the hand: out of the window, back into it, Escape, and how the pointer looks.
 
 ## 4. Documents
 

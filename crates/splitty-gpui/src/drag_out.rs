@@ -26,7 +26,7 @@ mod macos;
 mod none;
 #[cfg(target_os = "windows")]
 mod windows;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod write;
 
 #[cfg(target_os = "macos")]

@@ -34,6 +34,7 @@ use std::{
     collections::BTreeMap,
     ffi::c_void,
     mem::{size_of, ManuallyDrop},
+    ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -278,22 +279,28 @@ impl Contents {
         entries.get(self.place).map_or(0, |entry| entry.size)
     }
 
-    /// Fills `to`, unless the file ends before that.
-    fn fill(&self, mut to: &mut [u8]) -> Result<usize> {
+    /// Copies the next `wanted` bytes to `to`, fewer only where the file ends.
+    ///
+    /// # Safety
+    ///
+    /// There has to be room for them. What is there before can be anything, also
+    /// memory that nobody has written to.
+    unsafe fn fill(&self, to: *mut u8, wanted: usize) -> Result<usize> {
         let size = self.size();
         let mut reading = locked(&self.reading);
-        let wanted = to.len();
-        while !to.is_empty() && !(reading.has_ended && reading.position >= size) {
+        let mut filled = 0;
+        while filled < wanted && !(reading.has_ended && reading.position >= size) {
             if reading.ahead().is_empty() {
                 self.read_on(&mut reading)?;
             }
             let ahead = reading.ahead();
-            let count = ahead.len().min(to.len());
-            to[..count].copy_from_slice(&ahead[..count]);
-            to = &mut to[count..];
+            let count = ahead.len().min(wanted - filled);
+            // SAFETY: this stays within `wanted`, and the part is our own.
+            unsafe { ptr::copy_nonoverlapping(ahead.as_ptr(), to.add(filled), count) };
+            filled += count;
             reading.position += count as u64;
         }
-        Ok(wanted - to.len())
+        Ok(filled)
     }
 
     /// Reads the part at the position. What has failed once is not skipped by
@@ -328,10 +335,10 @@ impl ISequentialStream_Impl for Contents_Impl {
         if to.is_null() {
             return E_POINTER;
         }
+        let count = count as usize;
         // SAFETY: the caller has room for as much as it asks for.
-        let to = unsafe { std::slice::from_raw_parts_mut(to.cast::<u8>(), count as usize) };
-        let (result, filled) = match self.fill(to) {
-            Ok(filled) if filled == to.len() => (S_OK, filled),
+        let (result, filled) = match unsafe { self.fill(to.cast(), count) } {
+            Ok(filled) if filled == count => (S_OK, filled),
             Ok(filled) => (S_FALSE, filled),
             Err(error) => (error.code(), 0),
         };
@@ -370,7 +377,8 @@ impl IStream_Impl for Contents_Impl {
         let mut copied = 0;
         while copied < count {
             let wanted = usize::try_from(count - copied).map_or(PART, |left| left.min(PART));
-            let filled = self.fill(&mut part[..wanted])?;
+            // SAFETY: that is at most the size of the buffer.
+            let filled = unsafe { self.fill(part.as_mut_ptr(), wanted) }?;
             let mut left = &part[..filled];
             while !left.is_empty() {
                 let mut took = 0;

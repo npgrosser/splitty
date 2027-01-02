@@ -13,7 +13,7 @@ use windows::{
         Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
         System::{
             Com::{
-                IDataObject,
+                IDataObject, IStream,
                 Marshal::{CoMarshalInterface, CoUnmarshalInterface},
                 StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream},
                 DVASPECT_CONTENT, FORMATETC, MSHCTX_LOCAL, MSHLFLAGS_NORMAL, STREAM_SEEK_SET,
@@ -155,23 +155,41 @@ impl Reader {
                 let contents = format(w!("FileContents"), TYMED_ISTREAM, number as i32);
                 let mut contents = data.GetData(&contents)?;
                 let stream = (*contents.u.pstm).clone().unwrap();
-                let mut file = File::create_new(path)?;
-                let mut part = [0; 70_001];
-                loop {
-                    let mut count = 0;
-                    let size = part.len() as u32;
-                    let end = stream.Read(part.as_mut_ptr().cast(), size, Some(&mut count));
-                    end.ok()?;
-                    file.write_all(&part[..count as usize])?;
-                    if end != S_OK {
-                        break;
-                    }
-                }
                 ReleaseStgMedium(&mut contents);
+                receive(&stream, &path)?;
             }
             ReleaseStgMedium(&mut names);
         }
         Ok(())
+    }
+}
+
+/// Writes a file under another name until it is complete. What is not complete
+/// does not stay.
+fn receive(from: &IStream, to: &Path) -> Result<()> {
+    let staged = to.with_file_name("incomplete.part");
+    let complete = copy(from, &staged);
+    if complete.is_ok() {
+        fs::rename(staged, to)?;
+    } else {
+        fs::remove_file(staged)?;
+    }
+    complete
+}
+
+fn copy(from: &IStream, to: &Path) -> Result<()> {
+    let mut file = File::create_new(to)?;
+    let mut part = [0; 70_001];
+    loop {
+        let mut count = 0;
+        let size = part.len() as u32;
+        // SAFETY: the buffer is as large as it is said to be.
+        let end = unsafe { from.Read(part.as_mut_ptr().cast(), size, Some(&mut count)) };
+        end.ok()?;
+        file.write_all(&part[..count as usize])?;
+        if end != S_OK {
+            return Ok(());
+        }
     }
 }
 

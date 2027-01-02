@@ -205,7 +205,7 @@ impl WindowsWindowInner {
             with_foreground_tasks(self.platform_window_handle, || carry(offer.data(), &source));
         CARRIED.set(None);
         if result.is_err() {
-            log::error!("the system does not carry a drag: {}", result.message());
+            log::error!("a drag has failed: {}", result.message());
         }
         // Over its own window it was let go of as what it was before.
         let was_taken = self.state.drag_out.above.take() != Above::Own
@@ -287,7 +287,6 @@ struct Paths(IDataObject);
 
 impl Paths {
     fn new(paths: &FileDragPaths) -> Result<Self> {
-        ensure!(!paths.entries().is_empty(), "a drag without paths");
         let mut names = Vec::new();
         for (path, _) in paths.entries() {
             let start = names.len();
@@ -295,7 +294,7 @@ impl Paths {
             // A zero would end the name early and begin another one.
             ensure!(
                 path.is_absolute() && !names[start..].contains(&0),
-                "a drag of no path of a file: {path:?}"
+                "no path for a drag: {path:?}"
             );
             names.push(0);
         }
@@ -381,11 +380,12 @@ impl IDataObject_Impl for Data_Impl {
     }
 
     fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, to: *mut FORMATETC) -> HRESULT {
-        // SAFETY: the caller passes one to fill.
-        match unsafe { to.as_mut() } {
-            None => return E_POINTER,
-            Some(to) => to.ptd = std::ptr::null_mut(),
+        if to.is_null() {
+            return E_POINTER;
         }
+        // SAFETY: the caller has room for one. Nobody may have written to it yet,
+        // so there is no reference to it.
+        unsafe { (&raw mut (*to).ptd).write(std::ptr::null_mut()) };
         DATA_S_SAMEFORMATETC
     }
 

@@ -22,17 +22,23 @@ use std::{
     thread,
     time::Duration,
 };
-use windows::Win32::{
-    Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, HWND, LPARAM, POINT, POINTL, S_OK, WPARAM},
-    Graphics::Gdi::ClientToScreen,
-    System::{
-        Com::IDataObject,
-        Ole::{IDropSource, IDropTarget, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE},
-        SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
-    },
-    UI::{
-        Input::KeyboardAndMouse::ReleaseCapture,
-        WindowsAndMessaging::{SendMessageW, WM_LBUTTONDOWN, WM_MOUSEMOVE},
+use windows::{
+    core::HRESULT,
+    Win32::{
+        Foundation::{
+            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, LPARAM, POINT,
+            POINTL, S_OK, WPARAM,
+        },
+        Graphics::Gdi::ClientToScreen,
+        System::{
+            Com::IDataObject,
+            Ole::{IDropSource, IDropTarget, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE},
+            SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
+        },
+        UI::{
+            Input::KeyboardAndMouse::ReleaseCapture,
+            WindowsAndMessaging::{SendMessageW, WM_LBUTTONDOWN, WM_MOUSEMOVE},
+        },
     },
 };
 
@@ -60,7 +66,7 @@ async fn check(cx: &mut AsyncApp) {
     let stage = Stage::open(cx).await;
     // Nobody holds the button of a mouse, so the system's own part ends at once.
     let files = Files::new(project(), Trouble::None, None);
-    stage.take_up(Take::Promise(files.clone()));
+    stage.take_up(Take::Promise(files.clone()), cx).await;
     stage.mouse(WM_MOUSEMOVE, -20, 80);
     assert_eq!(files.end(cx).await, End::Cancelled);
     assert!(!cx.update(|cx| cx.has_active_drag()));
@@ -80,14 +86,18 @@ async fn check(cx: &mut AsyncApp) {
         promises_are_kept(&stage, kind, trouble, cx).await;
     }
     println!("what is dragged arrives");
-    for (kind, trouble) in [
-        (EXPLORER, Trouble::Gone),
-        (EXPLORER, Trouble::Longer),
-        (EXPLORER, Trouble::Shorter),
-        (EXPLORER, Trouble::OutOfTheFolder),
-        (READER, Trouble::Gone),
+    let gone = "The host is gone.";
+    let changed = "The file has changed meanwhile.";
+    let evil =
+        "\u{201c}Projekt Übersicht/../../evil.bin\u{201d} cannot be the name of a file here.";
+    for (kind, trouble, why) in [
+        (EXPLORER, Trouble::Gone, gone),
+        (EXPLORER, Trouble::Longer, changed),
+        (EXPLORER, Trouble::Shorter, changed),
+        (EXPLORER, Trouble::OutOfTheFolder, evil),
+        (READER, Trouble::Gone, gone),
     ] {
-        promises_fail_as_a_whole(&stage, kind, trouble, cx).await;
+        promises_fail_as_a_whole(&stage, kind, trouble, why, cx).await;
     }
     println!("what does not arrive is no file");
 }
@@ -309,7 +319,7 @@ async fn paths_are_copied(stage: &Stage, cx: &mut AsyncApp) {
         let take = Take::Files(items.collect());
         let carry =
             move |data: &IDataObject, source: &IDropSource| let_go_over(&target, data, source);
-        let (_, effect) = stage.drag(take, carry, cx).await;
+        let effect = stage.drag(take, carry, cx).await;
         assert_eq!(effect, DROPEFFECT_COPY);
         // Explorer copies in the background and says nothing at the end.
         let wanted = listing(&from);
@@ -352,14 +362,20 @@ async fn promises_are_kept(stage: &Stage, kind: &str, trouble: Trouble, cx: &mut
         }
         carried
     };
-    let (_, effect) = stage.drag(Take::Promise(files.clone()), carry, cx).await;
+    let effect = stage.drag(Take::Promise(files.clone()), carry, cx).await;
     assert_eq!(effect, DROPEFFECT_COPY, "{what}");
     assert_eq!(files.end(cx).await, End::Taken, "{what}");
     assert_eq!(files.lists.load(Ordering::SeqCst), 1, "{what}");
     assert_same(&listing(to.path()), &as_listing(&files.entries), &what);
 }
 
-async fn promises_fail_as_a_whole(stage: &Stage, kind: &str, trouble: Trouble, cx: &mut AsyncApp) {
+async fn promises_fail_as_a_whole(
+    stage: &Stage,
+    kind: &str,
+    trouble: Trouble,
+    why: &str,
+    cx: &mut AsyncApp,
+) {
     let what = format!("{kind}, {trouble:?}");
     let mut entries = project();
     if kind == READER {
@@ -374,22 +390,30 @@ async fn promises_fail_as_a_whole(stage: &Stage, kind: &str, trouble: Trouble, c
     let other = Other::start(kind, &to);
     let target = other.target();
     let carry = move |data: &IDataObject, source: &IDropSource| let_go_over(&target, data, source);
-    stage.drag(Take::Promise(files.clone()), carry, cx).await;
-    match files.end(cx).await {
-        End::Failed(why) => println!("{what}: {why}"),
-        end => panic!("{what}: {end:?}"),
-    }
-    // Others may have arrived before, but this one did not.
+    let effect = stage.drag(Take::Promise(files.clone()), carry, cx).await;
+
+    // The source reports the failure to the app and to what reads. Only the
+    // reading program does that within its drop, which ends with the error.
+    let answer = if kind == READER {
+        DROPEFFECT_NONE
+    } else {
+        DROPEFFECT_COPY
+    };
+    assert_eq!(effect, answer, "{what}");
+    let end = files.end(cx).await;
+    assert_eq!(end, End::Failed(why.to_owned()), "{what}");
+
+    // The receiver cleans up: there is no large file and no part of it under
+    // another name. Others can have arrived before it.
     let found = listing(&to);
     let large = files.entries.iter().max_by_key(|(entry, _)| entry.size);
     let (large, _) = large.unwrap();
-    assert!(!found.contains_key(&large.path), "{what}");
-    let wanted = as_listing(&files.entries);
-    let wanted = wanted
-        .into_iter()
-        .filter(|(name, _)| found.contains_key(name));
-    assert_same(&found, &wanted.collect(), &what);
+    let mut arrived = as_listing(&files.entries);
+    arrived.retain(|name, _| *name != large.path && found.contains_key(name));
+    assert_same(&found, &arrived, &what);
+    // Nor is anything beside the folder.
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1, "{what}");
+    println!("{what}: {why}");
 }
 
 /// A task of the app that lets answers through.
@@ -404,24 +428,68 @@ fn answer_in_a_task(cx: &mut AsyncApp) -> tasks::UnboundedSender<mpsc::Sender<()
     asked
 }
 
-/// What the system does of a drag that goes to `target` and is let go there.
-fn let_go_over(target: &IDropTarget, data: &IDataObject, source: &IDropSource) -> Carried {
-    let at = POINTL::default();
-    let mut effect = DROPEFFECT_COPY;
-    // SAFETY: these are the calls of `DoDragDrop`, in its order.
-    unsafe {
-        assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
-        target.DragEnter(data, MK_LBUTTON, at, &mut effect).unwrap();
-        assert_eq!(effect, DROPEFFECT_COPY);
-        target.DragOver(MK_LBUTTON, at, &mut effect).unwrap();
-        assert_eq!(effect, DROPEFFECT_COPY);
-        assert_eq!(source.QueryContinueDrag(false, NONE), DRAGDROP_S_DROP);
-        effect = DROPEFFECT_COPY;
-        if let Err(error) = target.Drop(data, NONE, at, &mut effect) {
-            return (error.code(), DROPEFFECT_NONE);
-        }
-        (DRAGDROP_S_DROP, effect)
+/// The calls of `DoDragDrop`, which a case puts in an order. All on the window's
+/// thread, as there.
+struct Way<'a> {
+    data: &'a IDataObject,
+    source: &'a IDropSource,
+    at: POINTL,
+}
+
+impl Way<'_> {
+    /// What the window says to a mouse with these buttons.
+    fn goes_on(&self, buttons: MODIFIERKEYS_FLAGS) -> HRESULT {
+        // SAFETY: the source is one of this thread.
+        unsafe { self.source.QueryContinueDrag(false, buttons) }
     }
+
+    /// The pointer comes over `target`. Returns what that would do.
+    fn enter(&self, target: &IDropTarget) -> DROPEFFECT {
+        let (mut entered, mut over) = (DROPEFFECT_COPY, DROPEFFECT_COPY);
+        // SAFETY: the data and the effects outlive the calls.
+        unsafe {
+            let data = self.data;
+            let entering = target.DragEnter(data, MK_LBUTTON, self.at, &mut entered);
+            entering.unwrap();
+            target.DragOver(MK_LBUTTON, self.at, &mut over).unwrap();
+        }
+        assert_eq!(entered, over);
+        entered
+    }
+
+    fn leave(&self, target: &IDropTarget) {
+        // SAFETY: it was entered before.
+        unsafe { target.DragLeave() }.unwrap();
+    }
+
+    fn let_go(&self, target: &IDropTarget) -> Carried {
+        assert_eq!(self.goes_on(NONE), DRAGDROP_S_DROP);
+        let mut effect = DROPEFFECT_COPY;
+        // SAFETY: the data and the effect outlive the call.
+        match unsafe { target.Drop(self.data, NONE, self.at, &mut effect) } {
+            Ok(()) => (DRAGDROP_S_DROP, effect),
+            Err(error) => (error.code(), DROPEFFECT_NONE),
+        }
+    }
+
+    /// Whether the pointer is the system's, and not the app's.
+    fn has_system_pointer(&self) -> bool {
+        // SAFETY: the source is one of this thread.
+        let answer = unsafe { self.source.GiveFeedback(DROPEFFECT_COPY) };
+        answer == DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// A drag that goes to `target` and is let go there.
+fn let_go_over(target: &IDropTarget, data: &IDataObject, source: &IDropSource) -> Carried {
+    let way = Way {
+        data,
+        source,
+        at: POINTL::default(),
+    };
+    assert_eq!(way.goes_on(MK_LBUTTON), S_OK);
+    assert_eq!(way.enter(target), DROPEFFECT_COPY);
+    way.let_go(target)
 }
 
 type Carry = Box<dyn FnOnce(&IDataObject, &IDropSource) -> Carried>;
@@ -435,6 +503,8 @@ struct Shared {
     landed: Cell<usize>,
     /// How often that was seen as files from outside.
     landed_as_files: Cell<usize>,
+    /// How often a window was drawn.
+    drawn: Cell<usize>,
 }
 
 /// A window full of one thing to drag.
@@ -445,6 +515,7 @@ struct Dragged;
 impl Render for Board {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (offered, landed, as_files) = (self.0.clone(), self.0.clone(), self.0.clone());
+        self.0.drawn.set(self.0.drawn.get() + 1);
         div()
             .id("board")
             .size_full()
@@ -465,6 +536,7 @@ impl Render for Board {
 
 struct Stage {
     shared: Rc<Shared>,
+    window: WindowHandle<Board>,
     board: HWND,
     /// Another window of the app, over the right half of the board.
     front: HWND,
@@ -474,7 +546,7 @@ struct Stage {
 impl Stage {
     async fn open(cx: &mut AsyncApp) -> Self {
         let shared = Rc::new(Shared::default());
-        let mut handles = Vec::new();
+        let (mut windows, mut handles) = (Vec::new(), Vec::new());
         let mut scale = 1.;
         for (left, width) in [(100., 600.), (400., 400.)] {
             let shared = shared.clone();
@@ -494,11 +566,12 @@ impl Stage {
                 }
             });
             handles.push(handle.unwrap());
-            // It is drawn then, and there is something under the pointer.
+            windows.push(window);
             pause(cx, 500).await;
         }
         Self {
             shared,
+            window: windows[0],
             board: handles[0],
             front: handles[1],
             scale,
@@ -510,6 +583,7 @@ impl Stage {
         let shared = self.shared.clone();
         carry_drags_with(move |data, source| {
             // The system takes the mouse from the window.
+            // SAFETY: this has no requirements.
             let _ = unsafe { ReleaseCapture() };
             let carry = shared.carry.borrow_mut().take();
             carry.expect("a drag that was not expected")(data, source)
@@ -524,7 +598,13 @@ impl Stage {
     }
 
     /// Takes something up in the window.
-    fn take_up(&self, take: Take) {
+    async fn take_up(&self, take: Take, cx: &mut AsyncApp) {
+        // A frame is good for one drag.
+        let before = self.shared.drawn.get();
+        self.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        while self.shared.drawn.get() == before {
+            pause(cx, 10).await;
+        }
         self.shared.take.replace(Some(take));
         self.mouse(WM_LBUTTONDOWN, 30, 60);
         self.mouse(WM_MOUSEMOVE, 50, 80);
@@ -532,31 +612,31 @@ impl Stage {
     }
 
     /// Drags something out of the window, where `carry` does what the system
-    /// does.
+    /// does. Returns what was done with it.
     async fn drag(
         &self,
         take: Take,
         carry: impl FnOnce(&IDataObject, &IDropSource) -> Carried + 'static,
         cx: &mut AsyncApp,
-    ) -> Carried {
+    ) -> DROPEFFECT {
         let carried = self.expect(carry);
-        self.take_up(take);
+        self.take_up(take, cx).await;
         self.mouse(WM_MOUSEMOVE, -20, 80);
-        let carried = carried.await.expect("the drag was not handed over");
+        let effect = carried.await.expect("the drag was not handed over");
         assert!(!cx.update(|cx| cx.has_active_drag()), "the app still drags");
-        carried
+        effect
     }
 
     fn expect(
         &self,
         carry: impl FnOnce(&IDataObject, &IDropSource) -> Carried + 'static,
-    ) -> futures::channel::oneshot::Receiver<Carried> {
+    ) -> futures::channel::oneshot::Receiver<DROPEFFECT> {
         let (done, carried) = futures::channel::oneshot::channel();
         self.shared
             .carry
             .replace(Some(Box::new(move |data, source| {
                 let end = carry(data, source);
-                let _ = done.send(end);
+                let _ = done.send(end.1);
                 end
             })));
         carried
@@ -574,40 +654,19 @@ impl Stage {
         let at = POINTL { x: at.x, y: at.y };
         let files = Files::new(project(), Trouble::None, None);
         let carry = move |data: &IDataObject, source: &IDropSource| {
-            let enter = |target: &IDropTarget| {
-                let (mut entered, mut over) = (DROPEFFECT_COPY, DROPEFFECT_COPY);
-                // SAFETY: these are the calls of `DoDragDrop`, as all below.
-                unsafe {
-                    target
-                        .DragEnter(data, MK_LBUTTON, at, &mut entered)
-                        .unwrap();
-                    target.DragOver(MK_LBUTTON, at, &mut over).unwrap();
-                }
-                assert_eq!(entered, over);
-                entered
-            };
-            let asks_the_system = |effect: DROPEFFECT| {
-                // SAFETY: as above.
-                unsafe { source.GiveFeedback(effect) != S_OK }
-            };
-            assert!(!drags() && asks_the_system(DROPEFFECT_NONE));
-            assert_eq!(enter(&own), DROPEFFECT_COPY);
-            // The pointer looks as the app wants it.
-            assert!(drags() && !asks_the_system(DROPEFFECT_COPY));
-            unsafe { own.DragLeave() }.unwrap();
-            assert!(!drags() && asks_the_system(DROPEFFECT_NONE));
+            let way = Way { data, source, at };
+            assert!(!drags() && way.has_system_pointer());
+            assert_eq!(way.enter(&own), DROPEFFECT_COPY);
+            assert!(drags() && !way.has_system_pointer());
+            way.leave(&own);
+            assert!(!drags() && way.has_system_pointer());
             // Another window of the app has no use for promised files.
-            assert_eq!(enter(&other), DROPEFFECT_NONE);
+            assert_eq!(way.enter(&other), DROPEFFECT_NONE);
             assert!(!drags());
-            unsafe { other.DragLeave() }.unwrap();
-            assert_eq!(enter(&own), DROPEFFECT_COPY);
+            way.leave(&other);
+            assert_eq!(way.enter(&own), DROPEFFECT_COPY);
             assert!(drags());
-            let mut effect = DROPEFFECT_COPY;
-            unsafe {
-                assert_eq!(source.QueryContinueDrag(false, NONE), DRAGDROP_S_DROP);
-                own.Drop(data, NONE, at, &mut effect).unwrap();
-            }
-            (DRAGDROP_S_DROP, effect)
+            way.let_go(&own)
         };
         self.drag(Take::Promise(files.clone()), carry, cx).await;
         assert_eq!(files.end(cx).await, End::Cancelled);
@@ -617,9 +676,10 @@ impl Stage {
 
         let files = Files::new(project(), Trouble::None, None);
         let give_up = |_: &IDataObject, source: &IDropSource| {
-            let asked = unsafe { source.QueryContinueDrag(true, MK_LBUTTON) };
-            assert_eq!(asked, DRAGDROP_S_CANCEL);
-            (asked, DROPEFFECT_NONE)
+            // SAFETY: the source is one of this thread.
+            let answer = unsafe { source.QueryContinueDrag(true, MK_LBUTTON) };
+            assert_eq!(answer, DRAGDROP_S_CANCEL);
+            (answer, DROPEFFECT_NONE)
         };
         self.drag(Take::Promise(files.clone()), give_up, cx).await;
         assert_eq!(files.end(cx).await, End::Cancelled);
@@ -631,7 +691,7 @@ impl Stage {
     async fn goes_where_the_window_is_covered(&self, cx: &mut AsyncApp) {
         let files = Files::new(project(), Trouble::None, None);
         let carried = self.expect(|_, _| (DRAGDROP_S_CANCEL, DROPEFFECT_NONE));
-        self.take_up(Take::Promise(files.clone()));
+        self.take_up(Take::Promise(files.clone()), cx).await;
         self.mouse(WM_MOUSEMOVE, (450. * self.scale) as i16, 120);
         carried.await.expect("the drag was not handed over");
         assert_eq!(files.end(cx).await, End::Cancelled);

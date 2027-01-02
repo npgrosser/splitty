@@ -104,7 +104,8 @@ terminal for both.
   asks before it starts.
 - Drag entries out of the window into your file manager or another program to
   copy them there. For files of a host this works on Windows and macOS: they are
-  read from the host once you let go.
+  read from the host once you let go. To stop that, use **Cancel** in the
+  explorer. The one of the file manager waits for the next answer of the host.
 - A line at the bottom shows the progress, with **Cancel**. Closing the explorer
   ends its transfers. Files above 512 MiB are not transferred.
 

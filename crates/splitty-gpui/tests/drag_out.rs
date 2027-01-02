@@ -7,7 +7,7 @@
 //! windows are on a desktop that nobody sees. Other systems have nothing to test
 //! here.
 #[cfg(windows)]
-#[allow(dead_code, reason = "the app uses more of it")]
+#[allow(dead_code, unused_imports, reason = "the app uses more of it")]
 #[path = "../src"]
 mod app {
     pub mod drag_out;
