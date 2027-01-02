@@ -401,15 +401,20 @@ impl Upload {
 /// readable for that.
 #[cfg(unix)]
 fn hold(folder: &Path) -> Option<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let open = |flags| {
-        let mut options = fs::OpenOptions::new();
-        options.read(true).custom_flags(flags).open(folder).ok()
+    use nix::fcntl::{open, OFlag};
+    use std::os::fd::FromRawFd as _;
+    // Not with `OpenOptions`: it drops the bits of `O_ACCMODE` from the flags,
+    // and with musl `O_PATH` is among them.
+    let open = |access| {
+        let flags = OFlag::from_bits_retain(access) | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let descriptor = open(folder, flags, nix::sys::stat::Mode::empty()).ok()?;
+        // SAFETY: open returned a new descriptor owned by this call.
+        Some(unsafe { fs::File::from_raw_fd(descriptor) })
     };
     #[cfg(target_vendor = "apple")]
-    return open(nix::libc::O_DIRECTORY).or_else(|| open(nix::libc::O_SEARCH));
+    return open(nix::libc::O_RDONLY).or_else(|| open(nix::libc::O_SEARCH));
     #[cfg(not(target_vendor = "apple"))]
-    return open(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
+    return open(nix::libc::O_PATH);
 }
 
 impl Drop for Upload {
