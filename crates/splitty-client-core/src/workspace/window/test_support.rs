@@ -685,6 +685,15 @@ impl WindowWorkspace {
         self.source_mut(id).unwrap().set_html_assets_supported(true);
     }
 
+    /// The source's service has announced these capabilities and no others.
+    #[doc(hidden)]
+    pub fn ui_test_capabilities(&mut self, id: SourceId, capabilities: &[&str]) {
+        let names = capabilities.iter().map(|name| (*name).to_owned());
+        self.source_mut(id)
+            .unwrap()
+            .set_capabilities(names.collect());
+    }
+
     /// The source's service reads each resource of an HTML file by itself.
     #[doc(hidden)]
     pub fn ui_test_html_files(&mut self, id: SourceId) {

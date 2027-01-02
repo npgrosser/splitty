@@ -1469,6 +1469,7 @@ pub struct Workspace {
     viewer_bar: Option<viewer::find::Bar>,
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
     edits: viewer::Edits,
+    explorers: viewer::Explorers,
     html_trust: viewer::HtmlTrust,
     pages: HashMap<PaneKey, viewer::PagePane>,
     /// The picture of a viewer pane over the whole window.
@@ -2153,6 +2154,7 @@ impl Workspace {
             viewer_bar: None,
             viewers: HashMap::new(),
             edits: Default::default(),
+            explorers: Default::default(),
             html_trust: Default::default(),
             pages: HashMap::new(),
             picture: None,
@@ -7708,6 +7710,26 @@ impl Workspace {
                                 .min_h_0()
                                 .min_w_0()
                                 .overflow_hidden()
+                                // Entries of an explorer leave their paths.
+                                .when(interactive && !view.show_agent, |body| {
+                                    let (owner, key) = (cx.weak_entity(), view.route.pane_key());
+                                    let to = key.clone();
+                                    body.can_drop(move |drag, _, cx| {
+                                        let drag = drag.downcast_ref::<viewer::EntryDrag>();
+                                        let owner = drag.zip(owner.upgrade());
+                                        owner.is_some_and(|(drag, owner)| {
+                                            owner.read(cx).takes_entry_paths(&key, drag)
+                                        })
+                                    })
+                                    .drag_over::<viewer::EntryDrag>(|body, _, _, _| {
+                                        body.opacity(0.7)
+                                    })
+                                    .on_drop(cx.listener(
+                                        move |this, drag: &viewer::EntryDrag, window, cx| {
+                                            this.drop_entry_paths(&to, drag, window, cx)
+                                        },
+                                    ))
+                                })
                                 .capture_any_mouse_down(cx.listener(
                                     move |this, event: &MouseDownEvent, _, cx| {
                                         if event.button == MouseButton::Left {

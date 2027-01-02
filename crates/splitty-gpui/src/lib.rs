@@ -9,7 +9,6 @@ mod askpass;
 mod chrome;
 mod device;
 mod document;
-#[expect(dead_code, reason = "no view uses it yet")]
 mod drag_out;
 mod keys;
 mod offscreen;

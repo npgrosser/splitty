@@ -126,6 +126,9 @@ More in [Files and editors](files-and-editors.md) and
   and insert their paths.
 - Paste a screenshot with Ctrl+V (macOS: Cmd+V). It is stored on the
   terminal's machine, so an agent on a remote host can read it.
+- In the [file explorer](files-and-editors.md#browse-a-folder-in-the-desktop-app),
+  drag files and folders in from your computer and out to it, or move them
+  between folders. Its context menu does the same.
 - `splitty download <file>` in a terminal offers the file to save on your
   computer.
 - A terminal's context menu opens its folder in VS Code or Zed on your

@@ -6,11 +6,13 @@
 mod download;
 mod link;
 mod local;
+mod promise;
 mod upload;
 
 pub use download::{download, Downloaded, Wanted};
 pub use link::{inspect, Link};
 pub use local::{chosen, local_name, Chosen, Item};
+pub use promise::{Promise, Promised};
 pub use upload::{look, upload, Decision, Taken, Uploaded};
 
 use std::future::Future;

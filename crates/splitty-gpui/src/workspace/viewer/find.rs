@@ -463,6 +463,12 @@ impl Workspace {
         {
             return true;
         }
+        if command == Some(KeyCommand::Paste)
+            && self.focus.is_focused(window)
+            && self.paste_into_folder(&pane, cx)
+        {
+            return true;
+        }
         if primary && key.key == "s" && self.save_copy(&pane, cx) {
             return true;
         }

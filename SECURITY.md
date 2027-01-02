@@ -139,6 +139,21 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   refused. The new text is never in a log, and a temporary file has the
   permissions of the old one before it holds any of it. Unsaved text stays in the
   memory of the app.
+- **Arranging files** in an explorer takes the same way: only the window that
+  shows the folder can move, rename or create entries, and only the user's drop,
+  name or choice makes it ask. Nothing is replaced or deleted by it, except that
+  on a file system without an exclusive rename another program can take the name
+  in the moment between the look and the rename.
+- **Transfers of an explorer** start with a drop, a paste or a choice of the user
+  in it. An upload goes to the machine of that explorer alone and replaces only
+  the files that the user was asked about, in the version that they had then.
+  Links are not followed. A download writes a new file or folder into the download
+  folder; the names in it come from the host and are made safe for this computer
+  first, so that none of them leads out of it.
+- **Drags out of the window** offer a copy and nothing else, and only of what the
+  user drags. Nothing of a host is read before the user has let go over a program
+  that takes it. That program gets the files under the same safe names, each in the
+  one version that was promised, or an error.
 - **Viewer panes** open HTML and Markdown without scripts or local file loads.
   A file or folder grant in the window allows static local resources for HTML.
   A file grant uses its parent tree. A directory grant covers all HTML files

@@ -40,9 +40,11 @@ sends directory arguments to the configured external editor.
 - Click another file or use the arrow keys to change the preview. In a narrow
   split use the list or file button to switch views. Escape closes the preview.
   Double-click a file or choose **Open in tab** to keep it in a separate tab.
-- Use the button with the sheet and plus to make a file in the displayed
-  folder. Enter a name, and the empty file opens for editing in a tab. **Edit**
-  above a preview opens that file in the same way.
+- Right-click a file, a folder or the empty area for what can be done there.
+  Ctrl+click (⌘+click on macOS) or Shift+click chooses several.
+- **+** makes a file or a folder here, or uploads something into it. A new
+  file opens for editing in a tab. **Edit** above a preview opens that file in
+  the same way.
 - Use the search button to filter the current list and the eye to include
   hidden names. Backspace goes to the parent folder. Alt+Left and Alt+Right
   move through history. A partial list means the scan reached a limit
@@ -69,6 +71,39 @@ sends directory arguments to the configured external editor.
   Choose a new local file to start. Click the progress indicator to cancel.
   A partial file is discarded if the transfer fails or the source changes.
   On older hosts, use `splitty download` in the terminal.
+
+### Move, rename and create
+
+Drag entries onto a folder, onto the button for the parent folder or into
+another explorer of the same machine. A folder that you rest on during a drag
+opens. F2 gives an entry another name. Nothing is ever replaced: an entry whose
+name is taken stays where it is, and the notice says so. **Undo** in the notice
+takes a move or a new name back.
+
+Drop an entry onto a terminal of the same machine to insert its path there.
+
+The explorer deletes nothing, and it does not move between disks. Use a
+terminal for both.
+
+### Download and upload
+
+- **Download** in the context menu saves files and whole folders to the
+  download folder of your computer. Symbolic links and special files are left
+  out.
+- Drop files or folders from your system onto the explorer to upload them into
+  the folder under the pointer. The explorer names it before you let go. Ctrl+V
+  with copied files and **Upload Files…** do the same.
+- Uploaded files keep their names and permissions. If some of them are there
+  already, the explorer asks once: **Replace**, **Skip** or **Keep Both**. A file
+  that changes after the question is not replaced. Above 500 files or 500 MiB it
+  asks before it starts.
+- Drag entries out of the window into your file manager or another program to
+  copy them there. For files of a host this works on Windows and macOS: they are
+  read from the host once you let go.
+- A line at the bottom shows the progress, with **Cancel**. Closing the explorer
+  ends its transfers. Files above 512 MiB are not transferred.
+
+A host needs a current Splitty for both, and for moving and renaming.
 
 ## View files in Splitty: `splitty open`
 

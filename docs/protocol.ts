@@ -648,6 +648,19 @@ interface Upload {
   name?: string;
   /** First chunk only: the file's length in bytes. */
   size?: number;
+  /** upload-exact-v1, first chunk only and with dir. `name` is then one
+   * component that is stored as it is, or refused with `invalid`. */
+  exact?: {
+    /** Permission bits, as far as the user's mask for new files allows.
+     * Without it those of any new file. */
+    mode?: number;
+  } & (
+    /** Take the first free name of the form `name (2).ext` where needed. */
+    | { number?: true; replaces?: never }
+    /** Take the place of the regular file that has this version (as of a
+     * viewer.read), with its permissions. Another one fails with `changed`. */
+    | { replaces?: string; number?: never }
+  );
 }
 
 /** upload-control-v1: idempotently discard this connection's unfinished upload.
@@ -919,6 +932,8 @@ interface UploadFailed extends ServerEvent {
   type: "upload_failed";
   requestId: string;
   error: string;
+  /** upload-exact-v1: why, where it is one of these. */
+  code?: "exists" | "changed" | "invalid" | "not_found" | "read_only" | "no_space" | "busy" | "too_large";
 }
 
 // --- Session Stream Events (derived from PTY) ---
@@ -2892,6 +2907,15 @@ export type ViewerFolder = {
   entries: { name: string; kind: "folder" | "file" | "other"; size: number; link: boolean }[];
   incomplete: boolean;
 };
+// viewer-trees-v1. All below a folder, a folder before what it holds. Links,
+// special files, unfinished uploads and what cannot be read are left out and
+// not followed; leftOut counts all but the uploads. At most 20,000 entries
+// and 2 MiB of paths. One JSON document in ordinary chunks.
+export type ViewerTree = {
+  entries: { path: string; kind: "folder" | "file"; size: number; version?: string }[];
+  leftOut: number;
+  incomplete: boolean;
+};
 // viewer-changes-v1. The working tree against the last commit, staged and
 // unstaged changes together. Each answer is one JSON document in ordinary
 // chunks. The version of a file's answer is g-<stamp>-<digest>, that of a
@@ -2922,6 +2946,9 @@ export type ViewerClientMessage = {
    * 8 MiB without rangeBytes. Repeat on each chunk. No picture > 0
    * or htmlAssets. Media requires rangeBytes. Navigation is local. */
   browse?: { directory: string; name?: string };
+  /** viewer-trees-v1. All below the directory that browse names alone. Repeat
+   * on each chunk. No changes, media, rangeBytes or htmlAssets. */
+  tree?: true;
   /** viewer-html-assets-v1. Repeat on each chunk of a separate read.
    * Check the single HTML file record and its ordinary file version without
    * following symlinks. root is its explicitly permitted containing directory
@@ -2978,16 +3005,38 @@ export type ViewerWriteMessage = {
    * pane, or with browse a new one in a folder, named as in viewer.read. */
   | { create: true; version?: never; browse?: { directory: string; name: string } }
 );
+/** viewer-files-v1. Arrange the entries of a folder, on a pane that names one.
+ * Paths are absolute and a name is one component. Nothing that has the name
+ * already is replaced. In one line with the writes of the connection. */
+export type ViewerFilesMessage = {
+  type: "viewer.files";
+  requestId: string;
+  paneId: string;
+  action:
+    /** At most 1,000 entries. */
+    | { move: { entries: string[]; directory: string } }
+    | { rename: { path: string; name: string } }
+    /** With existing a folder that is there already is fine. */
+    | { createFolder: { directory: string; name: string; existing?: true } };
+};
 export type ViewerServerMessage =
   /** At most 1 MiB of the document as standard base64; size is the document's. */
   | { type: "viewer.chunk"; requestId: string; offset: number; size: number; version: string; data: string; eof: boolean }
   | { type: "viewer.unchanged"; requestId: string; version: string }
   /** The version that the file has after a viewer.write. */
   | { type: "viewer.written"; requestId: string; version: string }
+  /** What has become of each entry of a viewer.files. A new one has no from.
+   * The codes are those of viewer.failed. */
+  | {
+      type: "viewer.files_done";
+      requestId: string;
+      done: { from?: string; to: string }[];
+      failed: { path: string; code: string }[];
+    }
   | {
       type: "viewer.failed";
       requestId: string;
-      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large" | "exists" | "read_only" | "no_space";
+      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large" | "exists" | "read_only" | "no_space" | "other_disk";
       error: string;
     };
 // Transient, connection-bound, no generic event ID. A malformed read is

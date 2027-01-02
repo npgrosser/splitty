@@ -887,3 +887,11 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2027-01-01, agent-command-lists ACL-1 (provisional, tbd). The host starts Claude Code to ask for its commands, which takes about a second. The alternative is to read its plugin folders, whose layout and rules belong to Claude Code.
 - 2027-01-01, agent-command-lists ACL-2 (provisional, tbd). An answer counts for ten minutes per folder or until command files, plugins or user settings change. The alternative is to ask once a minute.
 - 2027-01-01, agent-command-lists ACL-3 (provisional, tbd). The query follows the user's telemetry setting, since Claude Code leaves out some commands without telemetry. The alternative is a shorter list without telemetry of the query.
+
+- 2027-01-02, manage-files-in-explorer MFE-1 (provisional, tbd). Moving entries in the explorer happens at once, and the notice can undo it. The alternative is to ask first, which makes every drag two steps.
+- 2027-01-02, manage-files-in-explorer MFE-2 (provisional, tbd). The explorer deletes nothing. Servers have no trash that somebody would look into, and a deletion cannot be undone. The alternative is to move to the trash of the user's account where there is one.
+- 2027-01-02, manage-files-in-explorer MFE-3 (provisional, tbd). A move to another file system is refused. The alternative is to copy and delete, which can stop halfway.
+- 2027-01-02, transfer-files-in-explorer TFE-1 (provisional, tbd). A folder arrives as a folder, file by file. The alternative is an archive, as `splitty download` makes it.
+- 2027-01-02, transfer-files-in-explorer TFE-2 (provisional, tbd). A download goes to the download folder without a dialog. The alternative is to ask for the place each time.
+- 2027-01-02, transfer-files-in-explorer TFE-3 (provisional, tbd). A drop on a host's explorer uploads at once below 500 files and 500 MiB. The alternative is to ask each time, as for a drop onto a host's terminal, where neither the place nor the name is in view.
+- 2027-01-02, transfer-files-in-explorer TFE-4 (provisional, tbd). One decision covers all files of an upload that are there already. The alternative is a question for each.

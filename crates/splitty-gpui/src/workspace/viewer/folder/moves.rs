@@ -1,0 +1,351 @@
+//! Moving entries of a folder, and taking it back. Nothing is replaced by
+//! either, so a notice is enough where others would ask first.
+use super::*;
+use splitty_client_core::document::entries::{split, Action as Arrange, Outcome, Step, MAX_MOVED};
+use splitty_client_core::transfers::{reason, Link};
+
+/// The last part of a path, or the root.
+pub(super) fn name_of(path: &str) -> String {
+    hosts::display(split(path).map_or(path, |(_, name)| name))
+}
+
+/// "a.txt", or how many they are.
+pub(super) fn count<'a>(mut names: impl ExactSizeIterator<Item = &'a str>, kind: &str) -> String {
+    match names.len() {
+        1 => name_of(names.next().unwrap_or_default()),
+        many => format!("{many} {kind}"),
+    }
+}
+
+/// Where something is after these steps, if it or a folder above it has moved.
+fn followed(path: &str, done: &[Step]) -> Option<String> {
+    done.iter().find_map(|step| {
+        let rest = path.strip_prefix(step.from.as_deref()?)?;
+        let is_it = rest.is_empty() || rest.starts_with('/');
+        is_it.then(|| format!("{}{rest}", step.to))
+    })
+}
+
+/// What undoes these steps.
+fn undo_of(done: &[Step]) -> Vec<Arrange> {
+    let mut undo: Vec<Arrange> = Vec::new();
+    for step in done {
+        let Some((from, old)) = step.from.as_deref().and_then(split) else {
+            continue;
+        };
+        let Some((to, name)) = split(&step.to) else {
+            continue;
+        };
+        if old != name {
+            undo.push(Arrange::Rename {
+                path: step.to.clone(),
+                name: old.to_owned(),
+            });
+        }
+        if from == to {
+            continue;
+        }
+        match undo.last_mut() {
+            Some(Arrange::Move { entries, directory })
+                if directory == from && entries.len() < MAX_MOVED =>
+            {
+                entries.push(step.to.clone());
+            }
+            _ => undo.push(Arrange::Move {
+                entries: vec![step.to.clone()],
+                directory: from.to_owned(),
+            }),
+        }
+    }
+    undo
+}
+
+/// What has happened, for a notice. Nothing where that is in view.
+fn says(done: &[Step]) -> Option<String> {
+    let first = done.first()?;
+    let (from, old) = split(first.from.as_deref()?)?;
+    let (to, name) = split(&first.to)?;
+    if from == to {
+        return Some(format!(
+            "Renamed {} to {}",
+            hosts::display(old),
+            hosts::display(name)
+        ));
+    }
+    let what = count(done.iter().map(|step| step.to.as_str()), "items");
+    Some(format!("Moved {what} to {}", name_of(to)))
+}
+
+/// Which entries stayed where they were, and why.
+pub(super) fn says_failed<'a>(failed: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> String {
+    let all = failed.len();
+    let lines = failed
+        .take(3)
+        .map(|(path, code)| format!("{}: {}", name_of(path), reason(code)));
+    let mut lines: Vec<_> = lines.collect();
+    if all > lines.len() {
+        lines.push(format!("and {} more", all - lines.len()));
+    }
+    lines.join("\n")
+}
+
+impl Workspace {
+    /// The machine of a shown folder, as long as it is connected.
+    pub(super) fn folder_link(&self, key: &PaneKey, cx: &App) -> Option<Link> {
+        let entry = self.viewers.get(key)?;
+        entry.folder.as_ref()?;
+        let source = self
+            .execution_token(key.source_id())
+            .filter(|source| *source == entry.source)?;
+        let commands = self.commands.clone();
+        let executor = cx.background_executor().clone();
+        Some(Link::new(
+            key.pane_id(),
+            move |command| {
+                let command = WorkerCommand::new(source, command);
+                commands.try_send(command).is_ok()
+            },
+            move |time| executor.timer(time),
+        ))
+    }
+
+    /// Whether the machine of a pane can do what `capability` names.
+    pub(super) fn can(&self, key: &PaneKey, capability: &str) -> bool {
+        let model = self.model.as_ref();
+        model.is_some_and(|model| model.offers(key.source_id(), capability))
+    }
+
+    /// Whether files of `one` are those of `other` as well.
+    pub(super) fn is_same_machine(&self, one: SourceId, other: SourceId) -> bool {
+        let is_same = |model: &WindowWorkspace| {
+            let are_known = [one, other].iter().all(|id| model.source(*id).is_some());
+            are_known && model.machine(one) == model.machine(other)
+        };
+        one == other || self.model.as_ref().is_some_and(is_same)
+    }
+
+    /// Move entries into a folder of the machine that `key` shows.
+    pub(super) fn move_entries(
+        &mut self,
+        key: &PaneKey,
+        entries: Vec<String>,
+        directory: String,
+        cx: &mut Context<Self>,
+    ) {
+        let parts = entries.chunks(MAX_MOVED).map(|part| Arrange::Move {
+            entries: part.to_vec(),
+            directory: directory.clone(),
+        });
+        self.arrange_all(key, parts.collect(), false, cx);
+    }
+
+    /// Carry out `actions` one after the other, and say what has become of it.
+    fn arrange_all(
+        &mut self,
+        key: &PaneKey,
+        actions: Vec<Arrange>,
+        is_undo: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(link) = self.folder_link(key, cx) else {
+            return;
+        };
+        let (key, source) = (key.clone(), self.viewers[key].source);
+        cx.spawn(async move |this, cx| {
+            let mut all = Outcome::default();
+            let mut stopped = None;
+            for action in actions {
+                match link.arrange(action).await {
+                    Ok(outcome) => {
+                        all.done.extend(outcome.done);
+                        all.failed.extend(outcome.failed);
+                    }
+                    Err(code) => {
+                        stopped = Some(code);
+                        break;
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.follow_moves(&key, &all.done, cx);
+                if !is_undo {
+                    this.note_arranged(source, &key, says(&all.done), undo_of(&all.done), cx);
+                }
+                let failed = all
+                    .failed
+                    .iter()
+                    .map(|it| (it.path.as_str(), it.code.as_str()));
+                let why = match stopped {
+                    Some(code) => reason(&code).to_owned(),
+                    None => says_failed(failed),
+                };
+                if !why.is_empty() {
+                    let title = match is_undo {
+                        true => "Not everything was moved back",
+                        false => "Not everything was moved",
+                    };
+                    this.note_unmoved(source, title, why, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Undo what a notice tells of. Where its explorer has gone, another one of
+    /// the same machine will do.
+    pub(in crate::workspace) fn undo_arranged(
+        &mut self,
+        key: &PaneKey,
+        undo: Vec<Arrange>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut others = self.explorers_beside(key).into_iter();
+        let pane = others.find(|key| self.folder_link(key, cx).is_some());
+        match pane {
+            Some(key) => self.arrange_all(&key, undo, true, cx),
+            None => {
+                self.status = "Open the folder again to undo this".into();
+                cx.notify();
+            }
+        }
+    }
+
+    /// One entry has got another name, or a folder is there.
+    pub(super) fn arranged(&mut self, key: &PaneKey, outcome: &Outcome, cx: &mut Context<Self>) {
+        let Some(source) = self.viewers.get(key).map(|entry| entry.source) else {
+            return;
+        };
+        self.follow_moves(key, &outcome.done, cx);
+        self.note_arranged(source, key, says(&outcome.done), undo_of(&outcome.done), cx);
+    }
+
+    /// The explorers of the machine that `key` shows, with this one.
+    pub(super) fn explorers_beside(&self, key: &PaneKey) -> Vec<PaneKey> {
+        let all = self.viewers.iter().filter(|(other, entry)| {
+            entry.folder.is_some() && self.is_same_machine(key.source_id(), other.source_id())
+        });
+        all.map(|(other, _)| other.clone()).collect()
+    }
+
+    /// Show every list and preview that these steps concern as they are now.
+    fn follow_moves(&mut self, key: &PaneKey, done: &[Step], cx: &mut Context<Self>) {
+        for other in self.explorers_beside(key) {
+            let Some(entry) = self.viewers.get_mut(&other) else {
+                continue;
+            };
+            let Some(folder) = entry.folder.as_mut() else {
+                continue;
+            };
+            let has_moved = followed(&folder.directory, done);
+            let is_elsewhere = has_moved.is_some();
+            if let Some(directory) = has_moved {
+                folder.directory = directory;
+            }
+            let shown = folder.directory.clone();
+            let is_in = |path: &str| split(path).is_some_and(|(folder, _)| folder == shown);
+            let arrived: Vec<_> = done
+                .iter()
+                .filter(|step| is_in(&step.to))
+                .filter_map(|step| Some(split(&step.to)?.1.to_owned()))
+                .collect();
+            let has_left = done
+                .iter()
+                .any(|step| step.from.as_deref().is_some_and(is_in));
+            if let Some(path) = folder.follow_preview(done) {
+                entry.name = entry.name.take().map(|_| path);
+            }
+            if other == *key || is_elsewhere || has_left || !arrived.is_empty() {
+                folder.awaited = arrived;
+                folder.refresh();
+            }
+        }
+        self.sync_viewers(cx);
+        cx.notify();
+    }
+}
+
+impl Folder {
+    /// The previewed file is the same under its new path. Returns that.
+    fn follow_preview(&mut self, done: &[Step]) -> Option<String> {
+        let preview = self.preview.as_mut()?;
+        let now = followed(&preview.target.path()?, done)?;
+        let (directory, name) = split(&now)?;
+        preview.target = Browse {
+            directory: directory.to_owned(),
+            name: Some(name.to_owned()),
+        };
+        Some(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{followed, says, says_failed, undo_of, Arrange, Step};
+
+    fn step(from: &str, to: &str) -> Step {
+        Step {
+            from: (!from.is_empty()).then(|| from.to_owned()),
+            to: to.to_owned(),
+        }
+    }
+
+    #[test]
+    fn steps_are_told_and_undone_the_other_way_round() {
+        let moved = [
+            step("/w/a", "/w/docs/a"),
+            step("/w/b", "/w/docs/b"),
+            step("/c", "/w/docs/c"),
+        ];
+        let back = |entries: &[&str], directory: &str| Arrange::Move {
+            entries: entries.iter().map(|it| (*it).to_owned()).collect(),
+            directory: directory.to_owned(),
+        };
+        let undo = [
+            back(&["/w/docs/a", "/w/docs/b"], "/w"),
+            back(&["/w/docs/c"], "/"),
+        ];
+        assert_eq!(undo_of(&moved), undo);
+        assert_eq!(says(&moved).as_deref(), Some("Moved 3 items to docs"));
+        assert_eq!(says(&moved[..1]).as_deref(), Some("Moved a to docs"));
+        assert_eq!(says(&[step("/w/a", "/a")]).as_deref(), Some("Moved a to /"));
+
+        let renamed = [step("/w/a", "/w/b")];
+        let name = Arrange::Rename {
+            path: "/w/b".into(),
+            name: "a".into(),
+        };
+        assert_eq!(undo_of(&renamed), [name]);
+        assert_eq!(says(&renamed).as_deref(), Some("Renamed a to b"));
+        // A new folder is in view, and goes by nobody's mistake.
+        let made = [step("", "/w/new")];
+        assert_eq!((undo_of(&made).len(), says(&made)), (0, None));
+        assert_eq!(says(&[]), None);
+    }
+
+    #[test]
+    fn what_lies_below_a_moved_folder_is_found_again() {
+        let done = [step("", "/w/new"), step("/w/src", "/w/lib")];
+        for (path, expected) in [
+            ("/w/src", Some("/w/lib")),
+            ("/w/src/deep/a.rs", Some("/w/lib/deep/a.rs")),
+            ("/w/srcs", None),
+            ("/w", None),
+        ] {
+            assert_eq!(followed(path, &done).as_deref(), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn what_stayed_is_named_with_the_reason() {
+        let one = [("/w/a", "exists")];
+        assert_eq!(
+            says_failed(one.into_iter()),
+            "a: Something else has this name"
+        );
+        let many = ["/a", "/b", "/c", "/d", "/e"].map(|path| (path, "read_only"));
+        let says = says_failed(many.into_iter());
+        assert!(says.starts_with("a: Writing is not allowed there\nb: "));
+        assert!(says.ends_with("\nand 2 more"), "{says}");
+        assert_eq!(says_failed([].into_iter()), "");
+    }
+}

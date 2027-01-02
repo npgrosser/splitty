@@ -137,8 +137,13 @@ model {
     }
 
     client_document = component 'client_document' {
-      description 'Validate folder listings and correlate preview reads with their selection. Read what a file or folder changed since the last commit beside its document. Versioned viewer document reads and annotation data scoped to their source connection.'
+      description 'Validate folder listings and correlate preview reads with their selection. Read what a file or folder changed since the last commit beside its document. Versioned viewer document reads and annotation data scoped to their source connection. Requests about the entries of a folder (all below it, moves, new names and folders, parts of an upload), each answered on a channel of its own.'
       metadata { module 'splitty_client_core::document' }
+    }
+
+    client_transfers = component 'client_transfers' {
+      description 'Files and folders between this computer and the machine of a folder pane: the walk over local files, names that this computer accepts, the look at what is there already, and both jobs as futures that take back what is not complete when they are dropped. Asks the machine through a link of one pane, shows nothing and asks the user nothing.'
+      metadata { module 'splitty_client_core::transfers' }
     }
 
     client_annotations = component 'client_annotations' {
@@ -273,6 +278,10 @@ model {
     appearance -> splitty.server.client_session 'Verify in tests that API reads preserve session broadcasts'
     appearance -> splitty.server.hub 'Keep test hub paths isolated'
     client_root -> client_document 'Expose viewer document API'
+    client_transfers -> client_document 'Ask about the entries of a folder and read its files in parts'
+    client_transfers -> native_workspace 'Hand its requests to the connection of the pane as commands'
+    client_transfers -> splitty.core.protocol 'Share the rules for names and trees and the free names with the service'
+    native_workspace -> client_transfers 'Run both jobs against a real service in tests'
     client_root -> client_workspace 'Expose the local workspace model'
     client_root -> embedded 'Expose the embedded service adapter on Unix'
     connection -> splitty.core.mux 'Serialize typed screen operations'

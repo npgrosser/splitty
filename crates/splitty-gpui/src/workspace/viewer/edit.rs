@@ -12,9 +12,9 @@ mod tests;
 mod view;
 
 use super::*;
-use gpui_kit::component::input::{EditorState, InputEvent, InputState, Search, TabSize};
+use gpui_kit::component::input::{EditorState, InputEvent, Search, TabSize};
 use splitty_client_core::document::{
-    Browse, Editable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
+    Editable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
 };
 use splitty_client_core::hub::machine_of;
 use splitty_client_core::native_workspace::ViewerWritten;
@@ -38,7 +38,6 @@ pub(in crate::workspace) struct Edits {
     wanted: Vec<(Place, Instant)>,
     /// What this window could not keep in a pane, until it was told.
     parked: Vec<(Place, Instant)>,
-    new_file: Option<NewFile>,
 }
 
 struct Edit {
@@ -123,16 +122,6 @@ impl Trouble {
             is_gone: failed.code == "not_found",
         }
     }
-}
-
-/// A file that is about to be made in a shown folder.
-struct NewFile {
-    pane: PaneKey,
-    directory: String,
-    input: Entity<InputState>,
-    asked: Option<(uuid::Uuid, Browse, Instant)>,
-    error: Option<String>,
-    _events: Subscription,
 }
 
 /// Unsaved text without a pane.
@@ -277,7 +266,7 @@ impl Workspace {
     }
 
     /// Open this file beside the folder in `key`, and edit it there.
-    fn edit_when_shown(&mut self, key: &PaneKey, path: String, cx: &mut Context<Self>) {
+    pub(super) fn edit_when_shown(&mut self, key: &PaneKey, path: String, cx: &mut Context<Self>) {
         let Some(model) = self.model_for_source(key.source_id()) else {
             return;
         };
@@ -664,7 +653,7 @@ impl Workspace {
         if edits.panes.is_empty()
             && edits.wanted.is_empty()
             && edits.parked.is_empty()
-            && edits.new_file.is_none()
+            && self.explorers.naming.is_none()
             && !has_drafts(cx)
         {
             return;
@@ -682,7 +671,7 @@ impl Workspace {
                 self.park_edit(&key, cx);
             }
         }
-        self.follow_new_file(now, cx);
+        self.follow_naming(now, cx);
         let waits = |since: &Instant| now.saturating_duration_since(*since) < OPENS;
         self.edits.wanted.retain(|(_, since)| waits(since));
         if !self.edits.wanted.is_empty() || has_drafts(cx) {
@@ -967,11 +956,11 @@ impl Workspace {
         let Some(key) = self.focused_viewer_key() else {
             return false;
         };
-        let new_file = self.edits.new_file.as_ref().filter(|it| it.pane == key);
+        let naming = self.explorers.naming.as_ref().filter(|it| it.pane == key);
         let edit = self.edits.panes.get(&key);
         // The panel that searches the text is a part of the field.
         edit.is_some_and(|edit| edit.field.focus_handle(cx).contains_focused(window, cx))
-            || new_file.is_some_and(|it| it.input.focus_handle(cx).is_focused(window))
+            || naming.is_some_and(|it| it.input.focus_handle(cx).is_focused(window))
     }
 
     fn focused_viewer_key(&self) -> Option<PaneKey> {
@@ -1000,12 +989,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
-        let new_file = self.edits.new_file.as_ref().filter(|it| it.pane == *pane);
-        if new_file.is_some_and(|it| it.input.focus_handle(cx).is_focused(window)) {
+        let naming = self.explorers.naming.as_ref().filter(|it| it.pane == *pane);
+        if naming.is_some_and(|it| it.input.focus_handle(cx).is_focused(window)) {
             if key.key == "escape" {
-                self.edits.new_file = None;
-                self.focus_current(window, cx);
-                cx.notify();
+                self.stop_naming(window, cx);
                 return Some(true);
             }
             return Some(false);
@@ -1023,139 +1010,6 @@ impl Workspace {
             return Some(true);
         }
         Some(false)
-    }
-
-    /// Ask for the name of a new file in the folder that `key` shows.
-    pub(super) fn name_new_file(
-        &mut self,
-        key: &PaneKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let is_open = self.edits.new_file.take().is_some_and(|it| it.pane == *key);
-        let directory = self.folder_path(key).map(str::to_owned);
-        let Some(directory) = directory.filter(|_| !is_open) else {
-            self.focus_current(window, cx);
-            return cx.notify();
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the new file"));
-        let events = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
-            InputEvent::PressEnter { .. } => this.make_new_file(cx),
-            InputEvent::Change => {
-                if let Some(new_file) = &mut this.edits.new_file {
-                    new_file.error = None;
-                    cx.notify();
-                }
-            }
-            _ => {}
-        });
-        input.update(cx, |input, cx| input.focus(window, cx));
-        self.edits.new_file = Some(NewFile {
-            pane: key.clone(),
-            directory,
-            input,
-            asked: None,
-            error: None,
-            _events: events,
-        });
-        cx.notify();
-    }
-
-    fn make_new_file(&mut self, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let Some(new_file) = &self.edits.new_file else {
-            return;
-        };
-        let name = new_file.input.read(cx).value().trim().to_owned();
-        if new_file.asked.is_some() || name.is_empty() {
-            return;
-        }
-        let target = Browse {
-            directory: new_file.directory.clone(),
-            name: Some(name),
-        };
-        let key = new_file.pane.clone();
-        let source = self
-            .model_for_source(key.source_id())
-            .map(SourceWorkspace::source_token)
-            .filter(|source| self.execution_token(key.source_id()) == Some(*source));
-        let id = uuid::Uuid::new_v4();
-        let sent = if target.path().is_none() {
-            Err("This name does not work here".to_owned())
-        } else if let Some(source) = source {
-            let write = ViewerWrite {
-                id,
-                pane: key.pane_id().to_owned(),
-                text: "".into(),
-                place: WritePlace::New(target.clone()),
-            };
-            let command = WorkerCommand::new(source, Command::WriteViewer(write));
-            self.commands.try_send(command).map_err(|it| it.to_string())
-        } else {
-            Err("The host is not connected".to_owned())
-        };
-        if let Some(new_file) = &mut self.edits.new_file {
-            match sent {
-                Ok(()) => new_file.asked = Some((id, target, now)),
-                Err(error) => new_file.error = Some(error),
-            }
-        }
-        cx.notify();
-    }
-
-    /// The answer to a new file. It is edited at once.
-    fn new_file_made(&mut self, written: &ViewerWritten, cx: &mut Context<Self>) -> bool {
-        let asked = |new_file: &NewFile| {
-            let asked = new_file.asked.as_ref();
-            asked.is_some_and(|(id, ..)| *id == written.id)
-        };
-        let Some(new_file) = self.edits.new_file.as_mut().filter(|it| asked(it)) else {
-            return false;
-        };
-        let (_, target, _) = new_file.asked.take().expect("just seen");
-        match (&written.result, target.path()) {
-            (Ok(_), Some(path)) => {
-                let key = new_file.pane.clone();
-                self.edits.new_file = None;
-                if let Some(folder) = self.viewers.get_mut(&key).and_then(|it| it.folder.as_mut()) {
-                    folder.refresh();
-                }
-                self.edit_when_shown(&key, path, cx);
-                self.sync_viewers(cx);
-            }
-            (Err(failed), _) => {
-                new_file.error = Some(match failed.code.as_str() {
-                    "exists" => "There is something with this name already".into(),
-                    "read_only" => "No files can be made in this folder".into(),
-                    "invalid" => "This name does not work here".into(),
-                    _ if failed.error.is_empty() => "The file was not made".into(),
-                    _ => hosts::display(&failed.error),
-                });
-            }
-            _ => {}
-        }
-        cx.notify();
-        true
-    }
-
-    /// The field for the name goes with its folder, and waits only so long.
-    fn follow_new_file(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let Some(new_file) = &self.edits.new_file else {
-            return;
-        };
-        if self.folder_path(&new_file.pane) != Some(&new_file.directory) {
-            self.edits.new_file = None;
-            return cx.notify();
-        }
-        let Some(new_file) = &mut self.edits.new_file else {
-            return;
-        };
-        let since = new_file.asked.as_ref().map(|(.., since)| *since);
-        if since.is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_TIMEOUT) {
-            new_file.asked = None;
-            new_file.error = Some("No answer has come. Refresh the folder to see".into());
-            cx.notify();
-        }
     }
 }
 

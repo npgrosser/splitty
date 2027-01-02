@@ -31,6 +31,8 @@ pub use embedded::EmbeddedService;
 pub use local_service::LocalServiceClient;
 /// Local agent observations and requests for an attached terminal.
 pub use splitty_agent as agent;
+/// What a service can do, by the names that it announces.
+pub use splitty_core::protocol::capability;
 /// The `type` of a message from a server, shared with the server.
 pub use splitty_core::protocol::message_type::MessageType;
 pub use workspace::{SessionRoute, SourceWorkspace, WindowWorkspace, WorkspaceDelta};

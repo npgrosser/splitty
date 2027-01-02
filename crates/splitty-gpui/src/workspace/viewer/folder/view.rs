@@ -1,8 +1,11 @@
 //! The list uses the whole tab until a file is selected. Small splits
 //! alternate between list and preview, retaining the list's scroll position.
+use super::drag::Target;
 use super::*;
 use crate::workspace::file_transfer::format_bytes;
 use gpui_kit::base::Selectable as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::Anchor;
 use splitty_client_core::hub::machine_of;
 
 fn icon(item: &Entry) -> IconName {
@@ -31,7 +34,6 @@ fn action_button(key: &PaneKey, action: Action, cx: &mut Context<Workspace>) -> 
         Action::Filter => ("filter", IconName::Search, "Filter files"),
         Action::Changed => ("changed", IconName::GitCompare, "Show only changed files"),
         Action::Hidden => ("hidden", IconName::Eye, "Show hidden files"),
-        Action::New => ("new", IconName::FilePlus, "New file in this folder"),
         Action::Terminal => ("terminal", IconName::Terminal, "Open in terminal"),
         Action::ClosePreview => ("close", IconName::X, "Close preview"),
         Action::Open => ("open", IconName::SquareArrowOutUpRight, "Open in new tab"),
@@ -83,17 +85,31 @@ impl Workspace {
         } else {
             "Empty folder"
         };
+        let weak = cx.weak_entity();
+        let pane = key.clone();
+        let (owner, menu_key) = (weak.clone(), key.clone());
+        let area = div()
+            .id(SharedString::from(format!("folder-list-{key}")))
+            .debug_selector(|| "folder-list".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .capture_any_mouse_down(cx.listener({
+                let key = key.clone();
+                move |this, event: &MouseDownEvent, _, _| {
+                    if event.button == MouseButton::Right {
+                        this.press_for_menu(&key, None);
+                    }
+                }
+            }))
+            .context_menu(move |menu, _, cx| Self::folder_menu(&owner, &menu_key, menu, cx));
         if folder.visible.is_empty() {
-            return div()
-                .flex_1()
-                .min_h_0()
+            return area
                 .p_3()
                 .text_color(rgb(colors.secondary))
                 .child(error.unwrap_or(idle))
                 .into_any_element();
         }
-        let weak = cx.weak_entity();
-        let pane = key.clone();
         let list = uniform_list(
             SharedString::from(format!("folder-rows-{key}")),
             folder.visible.len(),
@@ -112,7 +128,7 @@ impl Workspace {
                         .filter_map(|position| {
                             let index = *folder.visible.get(position)?;
                             let item = listing.entries.get(index)?;
-                            let chosen = folder.selected == Some(index);
+                            let chosen = folder.is_marked(index, &item.name);
                             let is_dir = item.kind == ItemKind::Folder;
                             let colors = &this.appearance;
                             let key = pane.clone();
@@ -132,7 +148,13 @@ impl Workspace {
                                 None => (None, name.as_str()),
                             };
                             let label = label.to_owned();
+                            let renaming = this.render_rename(&key, &name);
+                            let is_renamed = renaming.is_some();
                             let owner = Arc::downgrade(listing);
+                            let (press_key, pressed) = (key.clone(), name.clone());
+                            let below = row_target(&folder.directory, &name)
+                                .and_then(|target| target.path())
+                                .filter(|_| is_dir);
                             // The sizes stay in line beside the marks.
                             let mut slot = has_marks.then(|| {
                                 div()
@@ -147,35 +169,36 @@ impl Workspace {
                                             .child(letter)
                                     })
                             });
-                            Some(
-                                div()
-                                    .id(SharedString::from(format!("item-{pane}-{name}")))
-                                    .debug_selector(move || format!("folder-row-{selector}"))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .h(chrome_rems(28.))
-                                    .w_full()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_size(chrome_rems(12.))
-                                    .text_color(rgb(colors.text))
-                                    .when(chosen, |row| {
-                                        row.bg(cx.theme().primary.opacity(0.16))
-                                            .font_weight(FontWeight::MEDIUM)
-                                    })
-                                    .when(!chosen, |row| {
-                                        row.hover(|s| s.bg(rgba(colors.hover_overlay)))
-                                    })
-                                    .child(Icon::new(icon(item)).size(chrome_rems(15.)).text_color(
-                                        rgb(if is_dir {
-                                            colors.accent
-                                        } else {
-                                            colors.secondary
-                                        }),
-                                    ))
-                                    .child(
+                            let row = div()
+                                .id(SharedString::from(format!("item-{pane}-{name}")))
+                                .debug_selector(move || format!("folder-row-{selector}"))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .h(chrome_rems(28.))
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_size(chrome_rems(12.))
+                                .text_color(rgb(colors.text))
+                                .when(chosen, |row| {
+                                    row.bg(cx.theme().primary.opacity(0.16))
+                                        .font_weight(FontWeight::MEDIUM)
+                                })
+                                .when(!chosen, |row| {
+                                    row.hover(|s| s.bg(rgba(colors.hover_overlay)))
+                                })
+                                .child(Icon::new(icon(item)).size(chrome_rems(15.)).text_color(
+                                    rgb(if is_dir {
+                                        colors.accent
+                                    } else {
+                                        colors.secondary
+                                    }),
+                                ))
+                                .children(renaming)
+                                .when(!is_renamed, |row| {
+                                    row.child(
                                         div()
                                             .flex()
                                             .flex_1()
@@ -203,67 +226,87 @@ impl Workspace {
                                                     .child(parents)
                                             })),
                                     )
-                                    .when(item.link, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Link)
-                                                .xsmall()
-                                                .text_color(rgb(colors.muted)),
-                                        )
-                                    })
-                                    .when(is_dir, |row| {
-                                        row.children(slot.take()).child(
-                                            Icon::new(IconName::ChevronRight)
-                                                .xsmall()
-                                                .text_color(rgb(colors.muted)),
-                                        )
-                                    })
-                                    .when(!sidebar && !is_dir && !listed, |row| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .text_color(rgb(colors.secondary))
-                                                .text_size(chrome_rems(11.))
-                                                .child(if item.kind == ItemKind::File {
-                                                    format_bytes(item.size)
-                                                } else {
-                                                    "Unavailable".into()
-                                                }),
-                                        )
-                                    })
-                                    .when(!is_dir, |row| row.children(slot))
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                                            .build(window, cx)
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, event: &ClickEvent, window, cx| {
-                                            let Some(list) = this
+                                })
+                                .when(item.link, |row| {
+                                    row.child(
+                                        Icon::new(IconName::Link)
+                                            .xsmall()
+                                            .text_color(rgb(colors.muted)),
+                                    )
+                                })
+                                .when(is_dir, |row| {
+                                    row.children(slot.take()).child(
+                                        Icon::new(IconName::ChevronRight)
+                                            .xsmall()
+                                            .text_color(rgb(colors.muted)),
+                                    )
+                                })
+                                .when(!sidebar && !is_dir && !listed, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(rgb(colors.secondary))
+                                            .text_size(chrome_rems(11.))
+                                            .child(if item.kind == ItemKind::File {
+                                                format_bytes(item.size)
+                                            } else {
+                                                "Unavailable".into()
+                                            }),
+                                    )
+                                })
+                                .when(!is_dir, |row| row.children(slot))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        let Some(list) = this
+                                            .viewers
+                                            .get(&key)
+                                            .and_then(|v| v.folder.as_ref())
+                                            .and_then(|f| f.items())
+                                        else {
+                                            return;
+                                        };
+                                        if !owner.ptr_eq(&Arc::downgrade(list)) || is_renamed {
+                                            return;
+                                        }
+                                        let held = event.modifiers();
+                                        if held.shift || held.secondary(cx) {
+                                            this.choose_row(&key, index, held.shift, window, cx);
+                                        } else if event.click_count() == 1 {
+                                            this.folder_row(&key, index, true, window, cx);
+                                        } else if event.click_count() == 2
+                                            && !is_dir
+                                            && this
                                                 .viewers
                                                 .get(&key)
                                                 .and_then(|v| v.folder.as_ref())
-                                                .and_then(|f| f.items())
-                                            else {
-                                                return;
-                                            };
-                                            if !owner.ptr_eq(&Arc::downgrade(list)) {
-                                                return;
-                                            }
-                                            if event.click_count() == 1 {
-                                                this.folder_row(&key, index, true, window, cx);
-                                            } else if event.click_count() == 2
-                                                && !is_dir
-                                                && this
-                                                    .viewers
-                                                    .get(&key)
-                                                    .and_then(|v| v.folder.as_ref())
-                                                    .is_some_and(|f| f.selected == Some(index))
-                                            {
-                                                this.folder_action(&key, Action::Open, window, cx);
-                                            }
-                                        },
-                                    ))
-                                    .into_any_element(),
-                            )
+                                                .is_some_and(|f| f.selected == Some(index))
+                                        {
+                                            this.folder_action(&key, Action::Open, window, cx);
+                                        }
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.press_for_menu(&press_key, Some(&pressed));
+                                        cx.notify();
+                                    }),
+                                );
+                            let row = match is_renamed || folder.is_deleted(index) {
+                                true => row,
+                                false => this.drag_row(row, &pane, &name, cx),
+                            };
+                            let row = match below {
+                                Some(below) => {
+                                    this.drop_target(row, &pane, &below, Target::Row, cx)
+                                }
+                                None => row,
+                            };
+                            Some(row.into_any_element())
                         })
                         .collect()
                 })
@@ -272,12 +315,7 @@ impl Workspace {
         )
         .track_scroll(&folder.scroll)
         .size_full();
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(list)
-            .into_any_element()
+        area.child(list).into_any_element()
     }
 
     fn folder_width(&self, key: &PaneKey) -> f32 {
@@ -342,7 +380,15 @@ impl Workspace {
                     action_button(key, Action::Forward, cx).disabled(folder.forward.is_empty()),
                 )
             })
-            .child(action_button(key, Action::Up, cx).disabled(parent(&folder.directory).is_none()))
+            .child({
+                let up = parent(&folder.directory);
+                let button = action_button(key, Action::Up, cx).disabled(up.is_none());
+                let place = div().child(button);
+                match up {
+                    Some(up) => self.drop_target(place, key, up, Target::Up, cx),
+                    None => place,
+                }
+            })
             .when(compact && folder.previewing(), |bar| {
                 bar.child(
                     action_button(key, Action::SwitchView, cx)
@@ -417,8 +463,19 @@ impl Workspace {
                     },
                 )
                 .when(can_write && !folder.only_changed, |bar| {
+                    let (owner, key) = (cx.weak_entity(), key.clone());
                     bar.child(
-                        action_button(key, Action::New, cx).disabled(folder.listing.is_none()),
+                        Button::new(SharedString::from(format!("folder-new-{key}")))
+                            .debug_selector(|| "folder-new".into())
+                            .accessibility_label("New or upload")
+                            .tooltip("New file or folder, or upload")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .disabled(folder.listing.is_none())
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                                Self::new_menu(&owner, &key, menu, cx)
+                            }),
                     )
                 })
                 .when(!folder.only_changed, |bar| {
@@ -441,7 +498,7 @@ impl Workspace {
                 })
                 .when(!sidebar, |list| list.flex_1())
                 .child(options)
-                .children(self.render_new_file(key, cx))
+                .children(self.render_naming(key, cx))
                 .when_some(
                     folder.error.filter(|_| !folder.visible.is_empty()),
                     |list, message| {
@@ -534,8 +591,9 @@ impl Workspace {
                 ));
             row = row.child(preview);
         }
-        div()
+        let view = div()
             .debug_selector(|| "folder-view".into())
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -544,8 +602,14 @@ impl Workspace {
             .overflow_hidden()
             .bg(colors.surface_bg())
             .text_size(chrome_rems(12.))
+            .on_drag_move(cx.listener(|_, _: &DragMoveEvent<EntryDrag>, window, cx| {
+                crate::drag_out::moved(window, cx);
+            }));
+        self.drop_target(view, key, &folder.directory, Target::Whole, cx)
             .child(toolbar)
             .child(row)
+            .children(self.render_transfers(key, folder, cx))
+            .children(self.render_drop_hint(folder, cx))
             .into_any_element()
     }
 }

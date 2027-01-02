@@ -149,6 +149,11 @@ enum NoticeKind {
         path: std::path::PathBuf,
     },
     Copied,
+    /// Entries of an explorer have moved. These actions undo it.
+    Arranged {
+        pane: PaneKey,
+        undo: Vec<splitty_client_core::document::entries::Action>,
+    },
     /// Dropped files wait for the user's Send.
     Drop {
         request_id: Uuid,
@@ -227,6 +232,7 @@ impl Workspace {
                             notice.kind,
                             NoticeKind::Saved { .. }
                                 | NoticeKind::Copied
+                                | NoticeKind::Arranged { .. }
                                 | NoticeKind::Failed
                                 | NoticeKind::Activity { .. }
                         )
@@ -323,6 +329,99 @@ impl Workspace {
             detail: folder.into(),
             kind: NoticeKind::Saved { path },
             until: Some(Instant::now() + SAVED_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
+    /// The title of each notice and what it says beside that.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_notices(&self) -> Vec<String> {
+        let notices = self.file_notices.iter();
+        notices
+            .map(|it| format!("{}|{}", it.title, it.detail))
+            .collect()
+    }
+
+    /// What an explorer has saved on this computer.
+    pub(super) fn note_saved(
+        &mut self,
+        source: SourceToken,
+        title: String,
+        detail: String,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = FileNotice {
+            key: format!("saved-{}", path.display()),
+            source,
+            title: title.into(),
+            detail: detail.into(),
+            kind: NoticeKind::Saved { path },
+            until: Some(Instant::now() + SAVED_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
+    /// What has moved in an explorer, with the way to undo it.
+    pub(super) fn note_arranged(
+        &mut self,
+        source: SourceToken,
+        pane: &PaneKey,
+        title: Option<String>,
+        undo: Vec<splitty_client_core::document::entries::Action>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = title else {
+            return;
+        };
+        let notice = FileNotice {
+            key: "arranged".into(),
+            source,
+            title: title.into(),
+            detail: "".into(),
+            kind: NoticeKind::Arranged {
+                pane: pane.clone(),
+                undo,
+            },
+            until: Some(Instant::now() + SAVED_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
+    /// An explorer is done with something that does not show by itself.
+    pub(super) fn note_done(
+        &mut self,
+        source: SourceToken,
+        title: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = FileNotice {
+            key: format!("done-{}", Uuid::new_v4()),
+            source,
+            title: title.into(),
+            detail: detail.into(),
+            kind: NoticeKind::Copied,
+            until: Some(Instant::now() + ACTIVITY_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
+    /// An explorer could not do all that was asked of it.
+    pub(super) fn note_unmoved(
+        &mut self,
+        source: SourceToken,
+        title: &str,
+        why: String,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = FileNotice {
+            key: format!("failed-{}", Uuid::new_v4()),
+            source,
+            title: title.to_owned().into(),
+            detail: why.into(),
+            kind: NoticeKind::Failed,
+            until: Some(Instant::now() + ERROR_NOTICE),
         };
         self.set_file_notice(notice, cx);
     }
@@ -573,6 +672,7 @@ impl Workspace {
                 NoticeKind::Storing { .. }
                 | NoticeKind::Saved { .. }
                 | NoticeKind::Copied
+                | NoticeKind::Arranged { .. }
                 | NoticeKind::Failed
                 | NoticeKind::Activity { .. } => {}
             }
@@ -1339,6 +1439,19 @@ impl Workspace {
                     ));
                 }
                 NoticeKind::Copied => {}
+                NoticeKind::Arranged { pane, undo } => {
+                    let (pane, undo, undo_key) = (pane.clone(), undo.clone(), key.clone());
+                    actions = actions.child(self.notice_button(
+                        format!("{key}-undo").into(),
+                        "Undo",
+                        false,
+                        cx,
+                        move |this, _, cx| {
+                            this.drop_file_notice(&undo_key, cx);
+                            this.undo_arranged(&pane, undo.clone(), cx);
+                        },
+                    ));
+                }
                 NoticeKind::Activity { screen, pane } => {
                     let (close_key, show_key) = (key.clone(), key.clone());
                     actions = actions.child(self.notice_button(

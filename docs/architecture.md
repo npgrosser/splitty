@@ -1574,7 +1574,7 @@ The native client uses its source connections. The workspace worker owns the tra
 
 Uploads use base64 chunks of at most 1 MiB, each answered by `upload_progress`, then `upload_saved`, or `upload_failed`. `upload-control-v1` advertises durable destinations and cancellation. `upload_cancel` discards only that connection's unfinished upload and is idempotent. A final chunk completed before cancellation remains saved; uploads and cancellation are never queued across reconnects.
 
-The protocol upload store bounds files to 512 MiB and sanitizes their names. Temporary uploads use new private `upload-<time>-<hex>/` directories in the paste cache, pruning entries older than 24 hours and beyond the newest 100. A first-chunk `dir` selects durable storage: require and canonicalize an existing absolute directory without changing its permissions, stage in a new private child directory, and publish the complete 0600 file using a same-filesystem hard link that cannot overwrite an entry (including a symlink). Remove staging after publication or on error/cancellation/disconnect; durable files have no retention cleanup. Filesystems without hard-link support fail explicitly. No bytes or paths are passed to a shell by the server.
+The protocol upload store bounds files to 512 MiB and sanitizes their names. Temporary uploads use new private `upload-<time>-<hex>/` directories in the paste cache, pruning entries older than 24 hours and beyond the newest 100. A first-chunk `dir` selects durable storage: require and canonicalize an existing absolute directory without changing its permissions, stage in a new private child directory, and publish the complete 0600 file using a same-filesystem hard link that cannot overwrite an entry (including a symlink). With `exact` the name stays as it is, the file gets the permissions that it names within the user's mask, and it is published by the exclusive rename of `protocol/rename.rs`, or over the one version of a file that `replaces` names. Remove staging after publication or on error/cancellation/disconnect; durable files have no retention cleanup. Filesystems without hard-link support fail explicitly. No bytes or paths are passed to a shell by the server.
 
 **Out of a pane.** `splitty download <file>` posts the session ID and the file's absolute path to `POST /api/file/offer` over the owner control socket (grant sockets do not route it). For a folder, `cli::download` first packs a zip into a new `download-*` directory of `<cache>/splitty/download/` and offers that; the directory goes when the command ends (on SIGINT, SIGHUP and SIGTERM as well), and one left by a killed command goes with the next folder download after 24 hours. The server and the window see only a file. `client_session::files`, beside `client_session::editor`, opens the file once, and sends `file.offer` to every connection that registered (`file-offer-v1`, `file.register`) and streams that session. The first `file.accept` takes the offer and the others get `file.closed`; the accepting connection reads it with `file.read` at the next offset, answered by `file.chunk` (1 MiB, base64, `eof` on the last), and the HTTP request answers `saved` after the last chunk. Offers expire after 60 s without an answer and 60 s without a read. The native window treats offers as untrusted data and reads chunks only after Save, writing a new file without replacing an existing one.
 
@@ -1609,6 +1609,30 @@ apart from the document that it still reads every two seconds: a new version
 under unsaved text becomes a question, and a save without an answer is looked up
 in the file. Text whose pane goes without a question is kept for the whole app
 by host and path, in memory alone.
+
+With `viewer-files-v1` a `viewer.files` moves, renames or creates entries
+(`client_session/viewer/arrange.rs`), in one line with the writes of the
+connection. It uses the rename of the system that fails where something has the
+name (`protocol/rename.rs`), or looks first on a file system without one. The
+explorer (`workspace/viewer/folder/`) keeps what is chosen by name
+(`selection.rs`), and its drags carry absolute paths, so a list can change under
+them (`drag.rs`). It offers the steps of an answer the other way round as *Undo*.
+
+Folders cross over file by file. `viewer-trees-v1` lists all below one with a
+`viewer.read` carrying `tree` (`client_session/viewer/tree.rs`), its files are
+read in ranges, and `upload-exact-v1` stores a file under its own name.
+`splitty_client_core::transfers` does the work over a `Link`, which sends the
+commands of one pane and waits on a channel of its own for each answer, so a
+transfer never waits for the window or the window for it. A job is a future:
+dropped with its explorer, it takes back what is not complete on both sides.
+A drag that leaves the window goes to the system (`drag_out`): files of this
+computer by their paths, those of a host as a promise that the system reads on
+threads of its own (`folder/out.rs`). On Windows that is a data object in the
+multithreaded apartment, on macOS a file promise. The window's thread never waits
+for either.
+`folder/transfer.rs` asks, shows the progress and lets one upload and one download
+per machine run at a time, since each uses three of the four places that a
+connection has.
 
 With `viewer-changes-v1` a `viewer.read` carrying `changes` compares the
 pane's file, or the folder or child that `browse` names, with the last

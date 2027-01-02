@@ -383,6 +383,25 @@ and `access-control` the guarantees.
   was agreed to before the newest text. A new way to close something has to ask it too.
 - The window tests in `edit/tests.rs` answer for the service, with a file that others change.
 
+## Files in the explorer
+
+`viewer-files-v1` and `viewer-trees-v1`; [Files and editors](files-and-editors.md)
+describes the use, `viewer-panes` and `access-control` the guarantees.
+
+- `workspace/viewer/folder/` has one file per concern: what is chosen (`selection.rs`), the
+  context menu (`menu.rs`), names (`names.rs`), moves and their undo (`moves.rs`), drags
+  within the window (`drag.rs`) and out of it (`out.rs`), transfers (`transfer.rs`).
+- Whatever ends a drag has to take it or refuse it. A drop that no element takes falls
+  through to the elements around it, so a folder that takes nothing stops it itself.
+- A transfer lives in the line that shows it. Without the line, the pane or the
+  connection it ends, also where another program is reading a file.
+- `crate::drag_out` is the only way to the system's own drags. GPUI knows paths only, so
+  promised files have a data object on Windows and a drag of their own on macOS.
+  `tests/drag_out.rs` tries it with Explorer, on a desktop that nobody sees.
+- The window tests in `running/tests/files.rs` answer for the service.
+- Open: promised files on macOS have only been compiled, and a drag out of the window by
+  hand has not been tried on any system. Linux takes only files of its own computer.
+
 ## Voice
 
 Dictation and the assistant (`crates/splitty-voice`, `workspace/voice`,

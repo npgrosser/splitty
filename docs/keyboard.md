@@ -64,6 +64,23 @@ Reset All restores the shortcuts and keeps this choice.
 
 Find in Pane follows the active terminal, chat or document. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path, and `Ctrl+S` (`⌘S`) saves a copy on this computer. While you edit a file, `Ctrl+S` saves it, and all other keys without a shortcut of Splitty go to the text.
 
+## File explorer
+
+These keys work while the list of a file explorer has the focus. On macOS `⌘` takes the place of `Ctrl`.
+
+| Key | Effect |
+|---|---|
+| `↑`, `↓`, `Home`, `End` | Go through the entries and preview files |
+| `Enter`, `→` | Enter the folder, or open the file in a tab |
+| `Backspace`, `←` | Parent folder |
+| `Alt+←`, `Alt+→` | Back and forward |
+| `Shift+↑`, `Shift+↓` | Choose several entries |
+| `Ctrl+A` | Choose all entries. Where the preview shows text it selects that, unless several entries are chosen |
+| `F2` | Rename |
+| `Ctrl+V` | Upload the files that were copied in another program |
+| `F5` | Refresh |
+| `Esc` | Let go of what is chosen, then close the preview |
+
 ## Arrange mode
 
 Arrange Panes puts the focused pane into a mode for the keyboard: the arrow

@@ -1,6 +1,6 @@
 //! The edit mode of a file's pane: its bar, what needs a decision, the text.
 use super::*;
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::Editor;
 
 impl Workspace {
     /// The way into the edit mode, where the service saves files.
@@ -182,38 +182,6 @@ impl Workspace {
                 .text_color(rgb(self.appearance.text))
                 .child(div().flex_1().min_w(chrome_rems(160.)).child(says))
                 .children(choices)
-                .into_any_element(),
-        )
-    }
-
-    /// The field for the name of a new file, in the folder's own row.
-    pub(in crate::workspace::viewer) fn render_new_file(
-        &self,
-        key: &PaneKey,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let new_file = self.edits.new_file.as_ref().filter(|it| it.pane == *key)?;
-        let error = new_file.error.clone();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .px_2()
-                .py_1()
-                .gap_1()
-                .text_size(chrome_rems(11.))
-                .child(
-                    Input::new(&new_file.input)
-                        .xsmall()
-                        .disabled(new_file.asked.is_some()),
-                )
-                .children(error.map(|error| {
-                    div()
-                        .debug_selector(|| "folder-new-error".into())
-                        .text_color(cx.theme().warning)
-                        .child(error)
-                }))
                 .into_any_element(),
         )
     }

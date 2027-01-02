@@ -3,7 +3,7 @@
 use super::link::inspect;
 use super::{each, local, Chosen, Item, Link, Report, PART_BYTES};
 use crate::document::{Browse, FolderAnswer, FolderAsk, UploadHead, UploadPart, DOWNLOAD_BYTES};
-use splitty_core::protocol::entries::Action;
+use splitty_core::protocol::entries::{split, Action};
 use splitty_core::protocol::folders::{child, Kind};
 use splitty_core::protocol::rename::numbered;
 use splitty_core::protocol::upload::Exact;
@@ -35,6 +35,8 @@ pub enum Decision {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uploaded {
     pub files: usize,
+    /// What was chosen, by the names that it has got in the folder.
+    pub names: Vec<String>,
     /// Left out as the user has decided.
     pub skipped: usize,
     /// What has not arrived, and why.
@@ -147,6 +149,11 @@ pub async fn upload(
     let fail = |path: String, code: String| {
         all.lock().expect("uploaded").failed.push((path, code));
     };
+    let arrived = |item: &Item, path: &str| {
+        if let Some((_, name)) = split(path).filter(|_| item.below.is_empty()) {
+            all.lock().expect("uploaded").names.push(name.to_owned());
+        }
+    };
     let skips = |item: &Item| decision == Decision::Skip && is_taken(item);
     let files: Vec<_> = chosen.items.iter().filter(|item| !item.is_folder).collect();
     report.send_modify(|progress| {
@@ -161,14 +168,17 @@ pub async fn upload(
     folders.sort_by_key(depth);
     for level in folders.chunk_by(|one, other| depth(one) == depth(other)) {
         each(level, |item| {
-            let (made, fail) = (&made, &fail);
+            let (made, fail, arrived) = (&made, &fail, &arrived);
             let is_new = item.below.is_empty() && conflicts.contains(item.root.as_str());
             async move {
                 let Some(within) = place(directory, item, made) else {
                     return Ok(());
                 };
                 match make_folder(link, &within, item, is_new).await {
-                    Ok(path) => drop(made.lock().expect("made").insert(item.path(), path)),
+                    Ok(path) => {
+                        arrived(item, &path);
+                        made.lock().expect("made").insert(item.path(), path);
+                    }
                     Err(code) if is_of_one(&code) => fail(item.path(), code),
                     Err(code) => return Err(code),
                 }
@@ -179,7 +189,7 @@ pub async fn upload(
     }
 
     each(&files, |item| {
-        let (made, fail, all) = (&made, &fail, &all);
+        let (made, fail, arrived, all) = (&made, &fail, &arrived, &all);
         let exact = Exact {
             mode: item.mode,
             number: item.below.is_empty() && conflicts.contains(item.root.as_str()),
@@ -192,16 +202,19 @@ pub async fn upload(
         async move {
             let mut done = 0;
             let sent = match place(directory, item, made) {
-                _ if is_skipped => Ok(false),
+                _ if is_skipped => Ok(None),
                 None => Err("not_found".to_owned()),
                 Some(within) => {
                     let sent = send(link, &within, item, exact, &mut done, report);
-                    sent.await.map(|()| true)
+                    sent.await.map(Some)
                 }
             };
             match sent {
-                Ok(true) => all.lock().expect("uploaded").files += 1,
-                Ok(false) => all.lock().expect("uploaded").skipped += 1,
+                Ok(Some(path)) => {
+                    arrived(item, &path);
+                    all.lock().expect("uploaded").files += 1;
+                }
+                Ok(None) => all.lock().expect("uploaded").skipped += 1,
                 Err(code) if is_of_one(&code) => fail(item.path(), code),
                 Err(code) => return Err(code),
             }
@@ -216,6 +229,7 @@ pub async fn upload(
     .await?;
     let mut all = all.into_inner().expect("uploaded");
     all.failed.sort();
+    all.names.sort();
     Ok(all)
 }
 
@@ -278,6 +292,7 @@ impl Drop for Begun<'_> {
     }
 }
 
+/// Send a file, and return its path there.
 async fn send(
     link: &Link,
     within: &str,
@@ -285,7 +300,7 @@ async fn send(
     exact: Exact,
     done: &mut u64,
     report: &Report,
-) -> Result<(), String> {
+) -> Result<String, String> {
     // Opening something else could wait for ever.
     let is_file = std::fs::metadata(&item.from).map(|it| it.is_file());
     if !is_file.map_err(|error| local::code(&error))? {
@@ -326,9 +341,9 @@ async fn send(
             report.send_modify(|progress| progress.bytes_done += length);
         }
         match answer {
-            Ok(FolderAnswer::Stored(_)) if offset == size => {
+            Ok(FolderAnswer::Stored(path)) if offset == size => {
                 upload.is_open = false;
-                return Ok(());
+                return Ok(path);
             }
             Ok(FolderAnswer::Received(received)) if received == offset && offset < size => {}
             Ok(_) => return Err("invalid".into()),

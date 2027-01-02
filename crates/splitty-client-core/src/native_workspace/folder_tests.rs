@@ -3,7 +3,7 @@
 use super::*;
 use crate::document::Browse;
 use crate::transfers::{chosen, download, inspect, look, upload};
-use crate::transfers::{Decision, Link, Progress, Wanted};
+use crate::transfers::{Decision, Link, Progress, Promise, Promised, Wanted};
 use splitty_core::protocol::entries::Action;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -203,6 +203,60 @@ async fn a_folder_comes_down_whole_and_takes_no_others_place() {
 }
 
 #[tokio::test]
+async fn what_is_promised_is_read_in_the_version_that_was_taken() {
+    let Some(bench) = Bench::start().await else {
+        return;
+    };
+    for (name, text) in [
+        ("docs/a.txt", "one"),
+        ("docs/A.txt", "other"),
+        ("docs/sub/b.txt", "two"),
+        ("one.txt", "one, longer than listed"),
+    ] {
+        write(bench.there(name), text);
+    }
+    std::os::unix::fs::symlink("/", bench.there("docs/root")).unwrap();
+    let mut one = bench.wanted("one.txt");
+    one.size = 3;
+    let promise = Promise::new(bench.link.clone(), vec![one, bench.wanted("docs")]);
+    let shown = |entries: &[Promised]| -> Vec<(String, u64)> {
+        let entries = entries.iter();
+        entries.map(|it| (it.path.clone(), it.size)).collect()
+    };
+    let named = |name: &str, size| (name.to_owned(), size);
+    assert_eq!(
+        shown(&promise.items()),
+        [named("one.txt", 3), named("docs", 0)]
+    );
+    assert!(
+        promise.read(0, 0, 10).await.is_err(),
+        "nothing is known yet"
+    );
+    let (entries, left_out) = promise.entries().await.unwrap();
+    assert_eq!(
+        shown(&entries),
+        [
+            named("one.txt", 23),
+            named("docs", 0),
+            named("docs/A.txt", 5),
+            named("docs/a (2).txt", 3),
+            named("docs/sub", 0),
+            named("docs/sub/b.txt", 3),
+        ]
+    );
+    assert_eq!(left_out, 1);
+    let part = |entry, offset, length| promise.read(entry, offset, length);
+    assert_eq!(part(0, 5, 6).await.unwrap(), b"longer");
+    assert_eq!(part(0, 20, 10).await.unwrap(), b"ted");
+    assert_eq!(part(0, 23, 10).await.unwrap(), b"");
+    assert_eq!(part(3, 0, 10).await.unwrap(), b"one");
+    assert!(part(1, 0, 10).await.is_err(), "a folder has no bytes");
+    write(bench.there("docs/sub/b.txt"), "new");
+    assert_eq!(part(5, 0, 10).await, Err("changed".into()));
+    bench.end().await;
+}
+
+#[tokio::test]
 async fn a_download_is_complete_or_leaves_nothing() {
     let Some(bench) = Bench::start().await else {
         return;
@@ -303,9 +357,11 @@ async fn files_go_up_under_their_names_and_replace_only_what_the_user_has_seen()
         let (a, env) = match decision {
             Decision::Skip => {
                 assert_eq!((done.files, done.skipped), (3, 2));
+                assert_eq!(done.names, ["run.sh", "site"]);
                 ("old a", "old env")
             }
             Decision::KeepBoth => {
+                assert_eq!(done.names, [".env (2)", "run.sh", "site (2)"]);
                 assert_eq!(text("site (2)/a.txt").as_deref(), Some("new a"));
                 assert_eq!(text("site (2)/css/b c.css").as_deref(), Some("new b"));
                 assert_eq!(text(".env (2)").as_deref(), Some("new env"));

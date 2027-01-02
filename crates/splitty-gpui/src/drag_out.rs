@@ -69,6 +69,10 @@ pub(crate) trait Promise: Send + Sync + 'static {
 
 /// What has become of a promise.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(dead_code, reason = "this system asks for no promise")
+)]
 pub(crate) enum End {
     /// Something has taken all of it.
     Taken,

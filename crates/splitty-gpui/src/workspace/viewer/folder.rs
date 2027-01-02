@@ -2,6 +2,14 @@
 //! current location, its history and the file being skimmed.
 mod copy;
 pub(super) use copy::Download;
+mod drag;
+pub(crate) use drag::EntryDrag;
+mod menu;
+mod moves;
+mod names;
+mod out;
+mod selection;
+mod transfer;
 mod view;
 
 use super::*;
@@ -13,6 +21,7 @@ use splitty_client_core::document::{
 use splitty_client_core::native_workspace::{ChangesData, FolderData};
 
 use super::changes::{row_target, sign, ChangedFiles};
+use names::Purpose;
 use splitty_client_core::document::changes::{Mark, Status};
 
 struct Filter {
@@ -31,6 +40,27 @@ struct Preview {
     list_in_front: bool,
     /// Only the last commit has this file.
     deleted: bool,
+}
+
+/// What the explorers of a window share.
+#[derive(Default)]
+pub(in crate::workspace) struct Explorers {
+    /// The field for the name of an entry.
+    pub(super) naming: Option<names::Naming>,
+    lanes: transfer::Lanes,
+    /// Where downloads go in a test.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) downloads: Option<std::path::PathBuf>,
+}
+
+impl Explorers {
+    fn download_dir(&self) -> std::io::Result<std::path::PathBuf> {
+        #[cfg(all(test, feature = "ui-test-support"))]
+        if let Some(folder) = &self.downloads {
+            return Ok(folder.clone());
+        }
+        splitty_client_core::native_workspace::download_dir()
+    }
 }
 
 pub(super) enum Reply {
@@ -60,6 +90,13 @@ pub(super) struct Folder {
     pub(super) changed: ChangedFiles,
     /// The list holds the changed files at any depth instead of the entries.
     only_changed: bool,
+    chosen: selection::Chosen,
+    /// These are chosen as soon as a listing has them.
+    awaited: Vec<String>,
+    /// Whether the open menu is about what is chosen, or about the folder.
+    menu_on: bool,
+    hover: drag::Hover,
+    transfers: Vec<transfer::Transfer>,
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +112,6 @@ enum Action {
     Terminal,
     SwitchView,
     Open,
-    New,
 }
 
 pub(super) fn parent(path: &str) -> Option<&str> {
@@ -107,6 +143,11 @@ impl Folder {
             error: None,
             changed: Default::default(),
             only_changed: false,
+            chosen: Default::default(),
+            awaited: Vec::new(),
+            menu_on: false,
+            hover: Default::default(),
+            transfers: Vec::new(),
         };
         folder.refresh();
         folder
@@ -123,6 +164,47 @@ impl Folder {
 
     fn selected(&self) -> Option<&Entry> {
         self.items()?.entries.get(self.selected?)
+    }
+
+    /// The rows in view with their places in the list.
+    fn rows(&self) -> Vec<(usize, &Entry)> {
+        let entries = self.items().map_or(&[][..], |list| &list.entries);
+        let visible = self.visible.iter();
+        visible
+            .filter_map(|&index| Some((index, entries.get(index)?)))
+            .collect()
+    }
+
+    /// The rows that are chosen: several, or that of the preview.
+    fn marked(&self) -> Vec<(usize, &Entry)> {
+        let mut rows = self.rows();
+        rows.retain(|(index, entry)| self.is_marked(*index, &entry.name));
+        rows
+    }
+
+    /// The row in view that the keys go on from.
+    fn at(&self) -> Option<usize> {
+        let rows = self.rows();
+        let place = |name: &str| rows.iter().position(|(_, entry)| entry.name == name);
+        let chosen = self.chosen.at().and_then(place);
+        chosen.or_else(|| place(&self.selected()?.name))
+    }
+
+    fn is_marked(&self, index: usize, name: &str) -> bool {
+        match self.chosen.is_empty() {
+            true => self.selected == Some(index),
+            false => self.chosen.has(name),
+        }
+    }
+
+    fn mark(&self, index: usize) -> Option<Mark> {
+        let name = &self.items()?.entries.get(index)?.name;
+        self.changed.mark(index, name, self.only_changed)
+    }
+
+    /// Only the last commit has the file of this row.
+    fn is_deleted(&self, index: usize) -> bool {
+        self.only_changed && self.mark(index) == Some(Mark::Is(Status::Deleted))
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -243,6 +325,8 @@ impl Folder {
         self.listing = None;
         self.visible.clear();
         self.selected = None;
+        self.chosen = Default::default();
+        self.awaited.clear();
         self.scroll = UniformListScrollHandle::new();
         if let Some(preview) = &mut self.preview {
             preview.list_in_front = true;
@@ -274,7 +358,27 @@ impl Folder {
         }
         self.listing = Some(listing);
         self.changed.want();
+        self.choose_awaited(cx);
+    }
+
+    /// Filter a new list, and choose in it what has just come.
+    fn choose_awaited(&mut self, cx: &App) {
+        let awaited = std::mem::take(&mut self.awaited);
+        // Otherwise nobody would see what has become of it.
+        let is_hidden = |name: &String| name.starts_with('.');
+        self.hidden |= !awaited.is_empty() && awaited.iter().all(is_hidden);
         self.refilter(cx, false);
+        if awaited.is_empty() || self.only_changed {
+            return;
+        }
+        let rows = self.rows();
+        let place = rows
+            .iter()
+            .position(|(_, entry)| awaited.contains(&entry.name));
+        if let Some(place) = place {
+            self.scroll.scroll_to_item(place, ScrollStrategy::Nearest);
+            self.chosen.these(awaited.iter().map(String::as_str));
+        }
     }
 
     fn refilter(&mut self, cx: &App, reset_scroll: bool) {
@@ -305,6 +409,14 @@ impl Folder {
                         && row_target(&self.directory, &item.name).as_ref() == Some(target)
                 })
             });
+        let mut chosen = std::mem::take(&mut self.chosen);
+        let rows: Vec<&str> = self
+            .rows()
+            .iter()
+            .map(|(_, entry)| entry.name.as_str())
+            .collect();
+        chosen.keep(&rows);
+        self.chosen = chosen;
         if reset_scroll {
             self.scroll = UniformListScrollHandle::new();
             if let Some(position) = self.visible.iter().position(|&i| Some(i) == self.selected) {
@@ -316,6 +428,7 @@ impl Folder {
     fn close_preview(&mut self) {
         self.preview = None;
         self.selected = None;
+        self.chosen = Default::default();
         // Escape while refreshing must leave the listing request alive.
         if self
             .pending
@@ -648,11 +761,13 @@ impl Workspace {
         let mark = folder.changed.mark(index, &item.name, folder.only_changed);
         // The folder itself knows better which files it has.
         let deleted = folder.only_changed && mark == Some(Mark::Is(Status::Deleted));
+        let name = item.name.clone();
         if kind == ItemKind::Folder {
             if enter {
                 folder.navigate(path);
             } else {
                 folder.selected = Some(index);
+                folder.chosen.start_at(Some(&name));
                 if let Some(preview) = &mut folder.preview {
                     preview.list_in_front = true;
                 }
@@ -670,6 +785,7 @@ impl Workspace {
                 .and_then(|p| p.error);
             folder.close_preview();
             folder.selected = Some(index);
+            folder.chosen.start_at(Some(&name));
             folder.preview = Some(Preview {
                 target,
                 regular,
@@ -728,7 +844,6 @@ impl Workspace {
                     preview.list_in_front = !preview.list_in_front;
                 }
             }
-            Action::New => return self.name_new_file(key, window, cx),
             Action::Terminal => {
                 if folder.listing.is_none() {
                     return;
@@ -835,6 +950,112 @@ impl Workspace {
             .is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// A click with a key held chooses more than one, and leaves the preview.
+    fn choose_row(
+        &mut self,
+        key: &PaneKey,
+        index: usize,
+        is_range: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder_owner(key).is_none() {
+            return;
+        }
+        self.use_pane(key, window, cx);
+        self.focus.focus(window, cx);
+        let Some(folder) = self.viewers.get_mut(key).and_then(|it| it.folder.as_mut()) else {
+            return;
+        };
+        let mut chosen = std::mem::take(&mut folder.chosen);
+        let shown = folder.selected().map(|entry| entry.name.as_str());
+        let rows = folder.rows();
+        if let Some((_, entry)) = rows.iter().find(|(row, _)| *row == index) {
+            if is_range {
+                let names: Vec<_> = rows.iter().map(|(_, entry)| entry.name.as_str()).collect();
+                chosen.extend(&entry.name, shown, &names);
+            } else {
+                chosen.toggle(&entry.name, shown);
+            }
+        }
+        folder.chosen = chosen;
+        cx.notify();
+    }
+
+    /// The keys that choose entries and name them. None where it is another.
+    fn choice_key(
+        &mut self,
+        pane: &PaneKey,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let is_shift = key.modifiers == Modifiers::shift();
+        let is_secondary = key.modifiers == Modifiers::secondary_key(cx);
+        let plain = key.modifiers == Modifiers::default();
+        let folder = self.viewers.get_mut(pane)?.folder.as_mut()?;
+        match key.key.as_str() {
+            "a" if is_secondary => {
+                // The text of a preview comes first, until several are chosen.
+                if folder.chosen.is_empty() && self.source_clipboard(pane, true, cx) {
+                    return Some(true);
+                }
+                let folder = self.viewers.get_mut(pane)?.folder.as_mut()?;
+                let names: Vec<_> = folder
+                    .rows()
+                    .iter()
+                    .map(|(_, it)| it.name.clone())
+                    .collect();
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                folder.chosen.all(&names);
+                cx.notify();
+            }
+            "v" if is_secondary => return Some(self.paste_into_folder(pane, cx)),
+            "up" | "down" if is_shift => {
+                let rows = folder.rows();
+                let last = rows.len().checked_sub(1)?;
+                let next = match (folder.at(), key.key.as_str()) {
+                    (None, _) => 0,
+                    (Some(at), "down") => (at + 1).min(last),
+                    (Some(at), _) => at.saturating_sub(1),
+                };
+                let index = rows[next].0;
+                folder.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                self.choose_row(pane, index, true, window, cx);
+            }
+            "enter" | "right" if plain && !folder.chosen.is_empty() => {
+                let marked = folder.marked();
+                match marked.as_slice() {
+                    // The row of the preview opens as ever.
+                    [(index, _)] if Some(*index) == folder.selected => return None,
+                    [(index, _)] => {
+                        let index = *index;
+                        self.folder_row(pane, index, true, window, cx);
+                    }
+                    // There is no single way to open several.
+                    _ => {}
+                }
+            }
+            "escape" if plain && !folder.chosen.is_empty() => {
+                folder.chosen = Default::default();
+                cx.notify();
+            }
+            "f2" if plain => {
+                let marked = folder.marked();
+                let [(_, entry)] = marked.as_slice() else {
+                    return Some(true);
+                };
+                let name = entry.name.clone();
+                let can_rename = !folder.only_changed;
+                if can_rename && self.can(pane, splitty_client_core::capability::VIEWER_FILES) {
+                    self.name_entry(pane, Purpose::Rename(name), window, cx);
+                }
+            }
+            _ => return None,
+        }
+        Some(true)
+    }
+
     pub(super) fn folder_key(
         &mut self,
         pane: &PaneKey,
@@ -843,6 +1064,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let filtering = self.folder_filter_focused(window, cx);
+        let plain = key.modifiers == Modifiers::default();
+        if !filtering && !find && self.focus.is_focused(window) {
+            if let Some(is_taken) = self.choice_key(pane, key, window, cx) {
+                return is_taken;
+            }
+        }
         let Some(folder) = self
             .viewers
             .get(pane)
@@ -850,8 +1078,6 @@ impl Workspace {
         else {
             return false;
         };
-        let filtering = self.folder_filter_focused(window, cx);
-        let plain = key.modifiers == Modifiers::default();
         let action = if find
             || key.key == "escape" && folder.filter.is_some() && (filtering || !folder.previewing())
         {
@@ -870,10 +1096,7 @@ impl Workspace {
                     let Some(last) = folder.visible.len().checked_sub(1) else {
                         return false;
                     };
-                    let at = folder
-                        .visible
-                        .iter()
-                        .position(|&i| Some(i) == folder.selected);
+                    let at = folder.at();
                     let next = match key.key.as_str() {
                         "home" => 0,
                         "end" => last,

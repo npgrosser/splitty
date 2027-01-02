@@ -741,6 +741,7 @@ fn a_new_file_in_a_folder_is_named_made_and_opened_for_editing() {
         });
         desk.goes_on();
         desk.clicks("folder-new");
+        desk.clicks("folder-menu-NewFile");
         desk.types("a.txt");
         desk.presses("enter");
         assert!(desk.sees("folder-new-error") && desk.opened.is_empty());

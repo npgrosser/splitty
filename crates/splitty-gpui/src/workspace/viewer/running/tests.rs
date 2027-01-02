@@ -1,5 +1,6 @@
 //! Running documents in a window, in an engine that only notes what it is told.
 mod changes;
+mod files;
 use super::super::{Shown, RENDER_LIMIT, REREAD};
 use super::{Stage, LIMIT, LONG_SETTLED, SETTLED};
 use crate::web_view::{

@@ -10,6 +10,8 @@ pub(super) mod find;
 mod folder;
 mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
+pub(crate) use folder::EntryDrag;
+pub(super) use folder::Explorers;
 mod trust;
 pub(super) use trust::HtmlTrust;
 mod notes;
@@ -596,13 +598,16 @@ impl Workspace {
                 }
             }
         }
+        let mut cut_off = Vec::new();
         if let Some(model) = &self.model {
             for (key, entry) in &mut self.viewers {
                 let source = model.source(key.source_id());
                 let there = source.filter(|s| s.screen_for(key.pane_id()).is_some());
                 let now = there.map(SourceWorkspace::source_token);
                 if let Some(now) = now.filter(|now| *now != entry.source) {
-                    if entry.folder.is_some() {
+                    if let Some(folder) = &entry.folder {
+                        let running = folder.transfers_cut_off();
+                        cut_off.extend(running.map(|title| (now, title)));
                         entry.pictures.forget(cx);
                         *entry = ViewerPane::new(now);
                     } else {
@@ -610,6 +615,9 @@ impl Workspace {
                     }
                 }
             }
+        }
+        for (source, title) in cut_off {
+            self.note_cut_off(source, title, cx);
         }
         // A pane that left the window takes its document with it.
         let known: Vec<_> = self.viewers.keys().cloned().collect();

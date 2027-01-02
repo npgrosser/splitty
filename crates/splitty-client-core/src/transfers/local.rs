@@ -42,7 +42,7 @@ pub struct Chosen {
     pub items: Vec<Item>,
     /// Links, special files, what cannot be read and names that have no place
     /// on the other side.
-    pub left_out: usize,
+    pub left_out: u64,
     /// There is more than one upload takes.
     pub incomplete: bool,
 }
@@ -111,7 +111,7 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
 type Found = (PathBuf, String, fs::Metadata);
 
 /// What a folder holds, last first, and how much of it is left out.
-fn list(folder: &Path, below: &str) -> (Vec<Found>, usize) {
+fn list(folder: &Path, below: &str) -> (Vec<Found>, u64) {
     let Ok(entries) = fs::read_dir(folder) else {
         return (Vec::new(), 1);
     };
