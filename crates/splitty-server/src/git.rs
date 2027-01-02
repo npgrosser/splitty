@@ -42,8 +42,10 @@ use patch::{quoted, LeftOut, Patch};
 pub(crate) const OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 /// The most new files that are compared with their content.
 const MAX_NEW: usize = 2048;
-/// The most files that the index has lost and a commit still has.
+/// The most files that the index has lost and a commit still has, and the most
+/// bytes of the names of those that are still there.
 const MAX_LOST: usize = 1 << 20;
+const MAX_LOST_NAMES: usize = 16 * 1024 * 1024;
 static COMPARING: Semaphore = Semaphore::const_new(4);
 /// Files and folders with their marks, apart from the comparisons that somebody
 /// has opened.
@@ -193,19 +195,20 @@ impl Repository {
     }
 
     /// The files of `commit` that the index no longer has, by the [`hashed`]
-    /// names.
+    /// names. Without all of them a comparison would count wrong.
     async fn lost(&self, commit: &str) -> Result<HashSet<u64>, Error> {
         let mut args = DIFF.to_vec();
         args.extend(["--no-renames", "--name-only", "-z"]);
         args.extend(["--cached", "--diff-filter=D", commit, "--"]);
-        let mut lost = HashSet::new();
+        let (mut lost, mut is_all) = (HashSet::new(), true);
         self.each(&args, 0, |name| {
-            if lost.len() < MAX_LOST {
+            is_all = lost.len() < MAX_LOST;
+            if is_all {
                 lost.insert(hashed(name.strip_suffix(b"\0").unwrap_or(name)));
             }
         })
         .await?;
-        Ok(lost)
+        is_all.then_some(lost).ok_or(Error::TooLarge)
     }
 
     /// The names of the files that the index does not have and Git compares, and
@@ -217,7 +220,7 @@ impl Repository {
         let mut free = MAX_NEW;
         let mut room = patch::CHANGES_BYTES as u64;
         let mut room_for_names = patch::NAMES_BYTES;
-        let mut room_for_lost = 16 * patch::NAMES_BYTES;
+        let mut names_of_lost = 0;
         let args = ["ls-files", "--others", "--exclude-standard", "-z", "--"];
         let take = |name: &[u8]| {
             let name = name.strip_suffix(b"\0").unwrap_or(name);
@@ -225,7 +228,7 @@ impl Repository {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 return;
             };
-            let is_lost = lost.contains(&hashed(name)) && name.len() <= room_for_lost;
+            let is_lost = lost.contains(&hashed(name));
             let left_out = if meta.is_dir() {
                 LeftOut::Repository
             } else if !is_lost && meta.len() > patch::FILE_BYTES as u64 {
@@ -237,7 +240,10 @@ impl Repository {
                 LeftOut::Unreadable
             } else {
                 if is_lost {
-                    room_for_lost -= name.len();
+                    names_of_lost += name.len();
+                    if names_of_lost > MAX_LOST_NAMES {
+                        return;
+                    }
                 } else {
                     (free, room) = (free - 1, room - meta.len());
                 }
@@ -251,7 +257,10 @@ impl Repository {
             }
         };
         rest.unreadable = self.each(&args, 0, take).await?;
-        Ok((new, rest))
+        match names_of_lost {
+            0..=MAX_LOST_NAMES => Ok((new, rest)),
+            _ => Err(Error::TooLarge),
+        }
     }
 
     async fn summary(&self, base: Option<&str>) -> Result<Summary, Error> {

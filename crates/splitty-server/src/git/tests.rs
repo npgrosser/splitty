@@ -468,6 +468,25 @@ fn the_names_of_new_files_have_a_bound_of_their_own() {
     assert_eq!(found.files, count);
 }
 
+/// access-control, Read-only comparisons: what cannot be counted right fails.
+/// Other systems have no paths of this length.
+#[cfg(target_os = "linux")]
+#[test]
+fn more_files_than_an_index_may_lose_are_no_comparison() {
+    let repo = Repo::new();
+    let folder = ["x"; 13].map(|part| part.repeat(250)).join("/");
+    for at in 0..=MAX_LOST_NAMES / folder.len() {
+        repo.write(&format!("{folder}/{at}"), "");
+    }
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "many"]);
+    repo.git(&["rm", "-rq", "--cached", "."]);
+    let patch = compared(&repo.root, None).map(|_| ());
+    assert_eq!(patch, Err(Error::TooLarge));
+    let found = ask(|| summary(repo.root.to_str().unwrap(), None)).map(|_| ());
+    assert_eq!(found, Err(Error::TooLarge));
+}
+
 /// access-control, Read-only comparisons: looking for the repository counts.
 #[test]
 fn nothing_is_looked_for_without_room() {

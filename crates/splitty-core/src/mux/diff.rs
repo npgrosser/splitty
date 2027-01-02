@@ -285,10 +285,15 @@ impl Patch {
         // A file that has become one of another kind, such as a link, comes as
         // deleted and then as new, both with the same header. Git counts it once.
         // The names are made safe to show, so those of two files can be alike.
+        let kind = |file: &File, says| {
+            let mode = lines.get(file.first + 1)?.strip_prefix(says)?;
+            mode.get(..2)
+        };
         files.dedup_by(|after, before| {
-            let is_one = before.new == "/dev/null"
-                && after.old == "/dev/null"
-                && lines[before.first] == lines[after.first];
+            let was = kind(before, "deleted file mode ");
+            let is = kind(after, "new file mode ");
+            let is_one = lines[before.first] == lines[after.first]
+                && was.zip(is).is_some_and(|(was, is)| was != is);
             if is_one {
                 before.new = std::mem::take(&mut after.new);
                 before.rows.append(&mut after.rows);
@@ -505,12 +510,13 @@ mod tests {
             );
         }
         // Several patches of a file, as in a mail, stay apart, and so do two files
-        // whose names look alike.
+        // whose names look alike, here or already where the patch became text.
         let (one, next) = (
             was.replace("/x", "/x\u{200b}"),
             text.replace("/x", "/x\u{200c}"),
         );
-        for two in [format!("{other}{other}"), one + &next] {
+        let same = was.replace("120000", "100755") + text;
+        for two in [format!("{other}{other}"), one + &next, same] {
             let found = Patch::parse(&two).unwrap().files;
             assert_eq!(found.len(), 2, "{two}");
         }
