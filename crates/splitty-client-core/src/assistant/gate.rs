@@ -3,9 +3,8 @@
 //! rest. That model hears the user's own words and the action, and nothing of
 //! what was read in a chat or a terminal, since such text could have asked for
 //! the action.
-use super::scene::{quoted, Content, Pane};
+use super::scene::{exact, quoted, Content, Pane};
 use super::{Action, LastMove, Scene, Screen, Shot, Stroke, Target, View};
-use crate::external_links::from_home;
 use crate::keymap::Command;
 use crate::workspace::PaneKey;
 use serde_json::{json, Value};
@@ -988,7 +987,7 @@ fn end(pane: &Pane) -> Risk {
     match &pane.content {
         Content::Agent { state, .. } if !RESTS.contains(&state.as_str()) => INTERRUPTS,
         Content::Agent { .. } | Content::Terminal { is_busy: true, .. } => Risk::Unknown,
-        Content::Terminal { .. } | Content::Explorer(_) | Content::Document { .. } => Risk::None,
+        _ => Risk::None,
     }
 }
 
@@ -1142,10 +1141,17 @@ impl Action {
                 }
             }
             Self::Message { .. } => Risk::Unknown,
-            Self::Files { what, .. } if what.teaches() => TEACHES,
-            Self::Files { .. } => Risk::Unknown,
+            Self::Files { pane, what, .. } => {
+                let host = scene
+                    .pane(pane)
+                    .and_then(|(screen, _)| screen.host.as_deref());
+                match scene.teaches(host, &what.touches()) {
+                    true => TEACHES,
+                    false => Risk::Unknown,
+                }
+            }
             Self::Run(Command::UndoMove) => match &scene.last_move {
-                Some(last) if last.teaches() => TEACHES,
+                Some(last) if scene.teaches(last.host.as_deref(), &last.touches()) => TEACHES,
                 _ => Risk::Unknown,
             },
             // What they lose is not on the screen.
@@ -1269,10 +1275,14 @@ impl Action {
             Self::View { what, .. } => match what {
                 View::Changes(None) => "show what has changed".into(),
                 View::Changes(Some(from)) => format!("show what has changed from {from}"),
-                View::File(path) => format!("open {}", from_home(path, path)),
+                View::File(path) => format!("open {path}"),
+                View::Entry(file) => {
+                    let name = file.path.rsplit('/').next();
+                    format!("open {}", exact(name.unwrap_or_default()))
+                }
                 View::Page(page) => format!("open the web page {}", page.as_str()),
             },
-            Self::Files { folder, what, .. } => what.label(folder),
+            Self::Files { home, what, .. } => what.label(home.as_deref()),
             Self::Note { text, .. } => format!("write this into the scratchpad: \"{text}\""),
             Self::Search(question) => format!("look this up on the web: \"{question}\""),
             Self::Skill(name) => format!("read the skill {name}"),

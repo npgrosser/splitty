@@ -2,7 +2,7 @@
 use super::gate::{risk, Risk};
 use super::scene::{Content, Ids, Link, Listed, Scene};
 use super::{commands, is_same, settings, Files, Outcome};
-use crate::external_links::WebUrl;
+use crate::external_links::{LinkedFile, WebUrl};
 use crate::keymap::Command;
 use crate::settings::SettingsField;
 use crate::workspace::{MovePlacement, PaneKey, ScreenKey};
@@ -22,6 +22,8 @@ const MAX_PAUSE: f64 = 3600.;
 /// Why nothing is written there.
 pub const NO_AGENT: &str = "There is no agent in it";
 const NO_EXPLORER: &str = "That is no file explorer. `view` opens one for a folder, such as \".\"";
+const NOT_TOLD: &str = "This file explorer has shown other things since you were told of it. Look \
+                        at the list again, and call for what is there now";
 /// Why a shell gets no keys.
 pub const NO_PROGRAM: &str = "No program takes keys there: its shell waits for a command. `run` \
                               types one";
@@ -72,8 +74,9 @@ pub enum View {
     /// from the one with this name.
     Changes(Option<String>),
     /// A file or a folder. A relative one is meant from the folder of the pane.
-    /// That of an explorer changes often, so there it is a whole path already.
     File(String),
+    /// The same as an explorer meant it when the model made the call.
+    Entry(LinkedFile),
     Page(WebUrl),
 }
 
@@ -185,6 +188,8 @@ pub enum Action {
     Files {
         pane: PaneKey,
         folder: String,
+        /// What the model knows as `~` there.
+        home: Option<String>,
         what: Files,
     },
     /// Write this into the scratchpad of a terminal, below what is there.
@@ -777,11 +782,11 @@ impl Action {
                     }
                     file => {
                         let file = path(file)?;
-                        let pane = scene.pane(&pane()?).map(|(_, pane)| &pane.content);
-                        View::File(match pane {
-                            Some(Content::Explorer(explorer)) => explorer.at(&file)?,
-                            _ => file,
-                        })
+                        match scene.pane(&pane()?).map(|(_, pane)| &pane.content) {
+                            Some(Content::Explorer(explorer)) => View::Entry(explorer.file(&file)?),
+                            Some(Content::Unseen) => return Err(NOT_TOLD.into()),
+                            _ => View::File(file),
+                        }
                     }
                 },
             },
@@ -789,11 +794,13 @@ impl Action {
                 let pane = pane()?;
                 let explorer = match scene.pane(&pane).map(|(_, pane)| &pane.content) {
                     Some(Content::Explorer(explorer)) => explorer,
+                    Some(Content::Unseen) => return Err(NOT_TOLD.into()),
                     _ => return Err(NO_EXPLORER.into()),
                 };
                 Self::Files {
                     pane,
                     folder: explorer.directory.clone(),
+                    home: explorer.home.clone(),
                     what: Files::from_call(called, arguments, explorer)?,
                 }
             }

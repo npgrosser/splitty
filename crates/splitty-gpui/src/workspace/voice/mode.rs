@@ -6,9 +6,10 @@ use super::acts::{Before, CameTo, Ground, Job, Next, Report, Sending, Verdict};
 use super::look::Waits;
 use super::*;
 use crate::voice::Voice;
+use crate::workspace::recent::Machine;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use splitty_client_core::assistant::{
-    self, Action, Deed, Explorer, Gate, Goal, Goals, Ids, Outcome, Stage, Target, Wish,
+    self, Action, Deed, Gate, Goal, Goals, Ids, Outcome, Scene, Stage, Target, Wish,
 };
 use splitty_client_core::templates::Skill;
 use splitty_voice::capture::Sound;
@@ -53,8 +54,6 @@ const FORGOTTEN: Duration = Duration::from_secs(10 * 60);
 const STEERS: Duration = Duration::from_secs(1);
 /// So many of the user's own words tell what they have asked for.
 const MOST_WORDS: usize = 12;
-/// So many changes of the explorers are remembered until the next call.
-const MOST_SHOWN: usize = 64;
 
 const SPEAKING: &str = "Not done yet: the user goes on speaking, and nothing of this call has \
                         happened. Their next words follow. If it still stands then, make the call \
@@ -420,9 +419,9 @@ pub(super) struct Talk {
     /// What steps for these goals have come to, and so much the model had been
     /// told once it knew that. That is open for as long as a search goes on.
     found: Vec<(String, usize, Before)>,
-    /// The same for what the explorers have shown. The first is what it knew with
-    /// its last call.
-    explorers: Vec<(usize, Vec<(PaneKey, Explorer)>)>,
+    shown: files::Shown,
+    /// What the model knows as `~` on each computer.
+    pub(super) homes: Vec<(Machine, String)>,
     questions: u64,
     /// The mode is closed. This forgets what was said after a while, and ends
     /// the connection.
@@ -431,31 +430,6 @@ pub(super) struct Talk {
 }
 
 impl Talk {
-    /// The model is about to be told that the explorers show this.
-    fn shows(&mut self, explorers: Vec<(PaneKey, Explorer)>) {
-        if self.explorers.last().map(|(_, last)| last) == Some(&explorers) {
-            return;
-        }
-        if self.explorers.len() == MOST_SHOWN {
-            self.explorers.remove(0);
-        }
-        self.explorers.push((self.mind.told() + 1, explorers));
-    }
-
-    /// The model knew so much with a call. It knows no less with its next one.
-    fn knew(&mut self, knew: usize) {
-        self.found.retain(|(_, told, _)| knew < *told);
-        let known = self.explorers.iter().rposition(|(told, _)| *told <= knew);
-        self.explorers.drain(..known.unwrap_or_default());
-    }
-
-    /// What the explorers showed as far as the model knew by then.
-    fn explorers_then(&self, knew: usize) -> &[(PaneKey, Explorer)] {
-        let first = self.explorers.first();
-        let known = first.filter(|(told, _)| *told <= knew);
-        known.map_or(&[], |(_, known)| known)
-    }
-
     /// This is what a step for the goal has come to, and the model has just been
     /// told so. Without a title it can be any goal.
     pub(super) fn finds(&mut self, goal: &str, before: Before) {
@@ -818,7 +792,8 @@ impl Workspace {
             answered: 0,
             has_slipped: false,
             found: Vec::new(),
-            explorers: Vec::new(),
+            shown: files::Shown::default(),
+            homes: Vec::new(),
             questions: 0,
             _forgets: None,
             _events: events,
@@ -1175,24 +1150,31 @@ impl Workspace {
         self.assistant_is_told(&text, None, window, cx);
     }
 
-    /// What the window is like now, for the model.
-    pub(super) fn voice_facts(&mut self, cx: &App) -> Vec<Fact> {
-        if self.voice.conversation.is_none() {
-            return Vec::new();
-        }
-        let scene = self.voice_scene(cx);
-        let Some(talk) = &mut self.voice.conversation else {
+    /// What the window is like now, for the model. It has to hear of that with
+    /// the next that it is told.
+    fn voice_facts(&mut self, cx: &App) -> Vec<Fact> {
+        let Some((scene, facts)) = self.assistant_lists(cx) else {
             return Vec::new();
         };
-        talk.shows(scene.explorers());
-        let facts = scene.facts(&mut talk.ids).into_iter();
-        facts
-            .map(|fact| Fact {
-                name: fact.name,
-                under: fact.under,
-                text: fact.text,
-            })
-            .collect()
+        if let Some(talk) = &mut self.voice.conversation {
+            talk.shown.add(talk.mind.told() + 1, scene.explorers());
+        }
+        let facts = facts.into_iter().map(|fact| Fact {
+            name: fact.name,
+            under: fact.under,
+            text: fact.text,
+        });
+        facts.collect()
+    }
+
+    /// Everything that is there now has a name for the model after this.
+    pub(super) fn assistant_lists(&mut self, cx: &App) -> Option<(Scene, Vec<assistant::Fact>)> {
+        let homes = self.voice_homes(cx);
+        self.voice.conversation.as_mut()?.homes = homes;
+        let scene = self.voice_scene(cx);
+        let talk = self.voice.conversation.as_mut()?;
+        let facts = scene.facts(&mut talk.ids);
+        Some((scene, facts))
     }
 
     /// The window has changed. What the model wanted takes effect only after it
@@ -1381,9 +1363,9 @@ impl Workspace {
         let Some(talk) = &mut self.voice.conversation else {
             return;
         };
-        talk.knew(call.knew);
+        talk.found.retain(|(_, told, _)| call.knew < *told);
         // The user can have gone to another folder or chosen other files since.
-        let scene = scene.with_explorers(talk.explorers_then(call.knew));
+        let scene = scene.with_explorers(talk.shown.then(call.knew));
         let wish = Wish::from_call(&call.name, &call.arguments, &scene, &talk.ids);
         // The user may have said something since that the model has not heard.
         let is_outdated = call.heard < talk.heard;

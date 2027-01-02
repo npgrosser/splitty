@@ -648,8 +648,7 @@ impl Workspace {
         if let Some(mode) = self.voice.mode.as_mut().filter(|_| !ended.is_empty()) {
             mode.goals.works(&goal);
         }
-        // The list has to know the panes before the model hears of them.
-        self.voice_facts(cx);
+        self.assistant_lists(cx);
         let ids = self.voice.conversation.as_ref().map(|talk| &talk.ids);
         let lines = results.iter().map(|Seen { pane, told }| {
             let is_ended = ended.iter().any(|waits| Some(&waits.pane) == pane.as_ref());
@@ -938,7 +937,7 @@ impl Workspace {
         if let Some(mode) = &mut self.voice.mode {
             mode.goals.works(goal);
         }
-        self.voice_facts(cx);
+        self.assistant_lists(cx);
         let ids = self.voice.conversation.as_ref().map(|talk| &talk.ids);
         let id = ids.and_then(|ids| ids.of(&Target::Pane(pane.clone())));
         let id = id.unwrap_or_else(|| "The pane".into());

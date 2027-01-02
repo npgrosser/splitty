@@ -233,23 +233,38 @@ fn located(name: &str, folder: Option<&str>) -> Option<String> {
     resolved(name, folder)
 }
 
-/// The absolute path that somebody means who is in `folder`. `~` is the home
-/// there.
-pub fn path_from(name: &str, folder: &str) -> Option<String> {
-    match name {
-        "~" => home(folder).map(str::to_owned),
-        name => resolved(name, Some(folder)),
+/// The absolute path that somebody means who is in `folder`, where `~` is
+/// `home`.
+pub fn path_from(name: &str, folder: &str, home: Option<&str>) -> Option<String> {
+    let rest = name.strip_prefix('~');
+    match rest.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+        Some(rest) => resolved(&format!("{}{rest}", home?), None),
+        None => resolved(name, Some(folder)),
     }
 }
 
-/// The same path for somebody who is not told the name of the user: the home in
-/// which `folder` is becomes `~`, as `path_from` takes it.
-pub fn from_home(path: &str, folder: &str) -> String {
-    let rest = home(folder).and_then(|home| path.strip_prefix(home));
+/// The same path for somebody who is not told the name of the user, as
+/// `path_from` takes it.
+pub fn from_home(path: &str, home: Option<&str>) -> String {
+    let rest = home.and_then(|home| path.strip_prefix(home));
     match rest.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
         Some(rest) => format!("~{rest}"),
         None => path.to_owned(),
     }
+}
+
+/// The home of some user that this path is in: `/root`, `/home/me`, `/Users/me`,
+/// and the same below one more folder, as `/var/home/me`.
+pub fn home_of(path: &str) -> Option<&str> {
+    let parts: Vec<_> = path.split('/').collect();
+    let has_homes = |part: &&str| matches!(part.to_ascii_lowercase().as_str(), "home" | "users");
+    let end = match *parts.get(1).filter(|_| path.starts_with('/'))? {
+        "root" => 2,
+        _ => parts.iter().skip(1).take(2).position(has_homes)? + 3,
+    };
+    let home = parts.get(..end)?;
+    let is_named = home.last().is_some_and(|user| !user.is_empty());
+    is_named.then(|| &path[..home.join("/").len()])
 }
 
 /// A path as an absolute one, from `folder` where it is relative.
@@ -276,7 +291,7 @@ fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
 
 /// `name` without the lines at its end, and those: `:12`, `:12:5`, `:12-20` or
 /// `#L12-L20`.
-fn split_place(name: &str) -> (&str, Option<Place>) {
+pub(crate) fn split_place(name: &str) -> (&str, Option<Place>) {
     let is_place = |place: &str, others: &str| {
         place.starts_with(|c: char| c.is_ascii_digit())
             && place
@@ -483,19 +498,43 @@ mod tests {
             ("a\\b", None),
             ("a\u{202e}b", None),
         ] {
-            assert_eq!(path_from(name, folder).as_deref(), path, "{name}");
+            let whole = path_from(name, folder, Some("/home/me"));
+            assert_eq!(whole.as_deref(), path, "{name}");
         }
-        assert_eq!(path_from("~", "/srv"), None);
+    }
+
+    #[test]
+    fn a_home_is_told_apart_from_another_one() {
+        for (path, home) in [
+            ("/home/me/app/a.md", Some("/home/me")),
+            ("/home/me", Some("/home/me")),
+            ("/Users/me/Library", Some("/Users/me")),
+            ("/var/home/me/app", Some("/var/home/me")),
+            ("/root/app", Some("/root")),
+            ("/home", None),
+            ("/home/", None),
+            ("/srv/app/home/me", None),
+            ("/rooted/app", None),
+            ("home/me", None),
+            ("/", None),
+            ("", None),
+        ] {
+            assert_eq!(home_of(path), home, "{path}");
+        }
+        let mine = Some("/home/me");
         for (path, told) in [
             ("/home/me", "~"),
             ("/home/me/app/~", "~/app/~"),
-            ("/home/me2/app", "/home/me2/app"),
-            ("/srv/x", "/srv/x"),
+            ("/home/meow/app", "/home/meow/app"),
+            ("/srv/home/me", "/srv/home/me"),
         ] {
-            assert_eq!(from_home(path, folder), told);
-            assert_eq!(path_from(told, folder).as_deref(), Some(path));
+            assert_eq!(from_home(path, mine), told);
+            assert_eq!(path_from(told, "/srv", mine).as_deref(), Some(path));
+            assert_eq!(from_home(path, None), path);
         }
-        assert_eq!(from_home("/home/me/app", "/srv"), "/home/me/app");
+        assert_eq!(path_from("~/app", "/home/me", None), None);
+        let odd = path_from("~me/app", "/srv", mine);
+        assert_eq!(odd.as_deref(), Some("/srv/~me/app"));
     }
 
     #[test]

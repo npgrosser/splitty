@@ -8,11 +8,10 @@ use super::acts::{Ground, MARKED};
 use super::mode::{wants, Agrees, Ask, Ear, Mode, Trouble, Wants};
 use super::*;
 use crate::voice::Voice;
-use crate::workspace::viewer::says_moved;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::input::Textarea;
 use splitty_client_core::assistant::{
-    is_among, Action, Files, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
+    exact, is_among, Action, Files, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
 };
 use splitty_client_core::external_links::{from_home, WebUrl};
 use splitty_voice::settings::{Place, Spot};
@@ -2501,6 +2500,24 @@ fn caption(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// Which file it is, for whoever decides about it. What is in the folder of the
+/// explorer needs only its name.
+fn exactly(path: &str, folder: &str, home: Option<&str>) -> String {
+    let inside = path.strip_prefix(folder.trim_end_matches('/'));
+    let inside = inside.and_then(|path| path.strip_prefix('/'));
+    match inside.filter(|path| !path.is_empty() && !path.starts_with('~')) {
+        Some(path) => exact(path),
+        None => exact(&from_home(path, home)),
+    }
+}
+
+/// The same words with a capital.
+fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let mono = crate::terminal::terminal_family(cx);
@@ -2525,12 +2542,6 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().muted.opacity(0.5))
-    };
-    let files = |paths: &mut dyn ExactSizeIterator<Item = String>| {
-        let more = paths.len().saturating_sub(MOST_NAMED);
-        let more = (more > 0).then(|| caption(format!("and {more} more")));
-        let named: Vec<_> = paths.take(MOST_NAMED).map(|path| command(&path)).collect();
-        frame().children(named).children(more)
     };
     let wording = |label: &'static str| {
         ask.text.as_ref().map(|text| {
@@ -2623,51 +2634,55 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
         Action::View { pane, what } => {
             let body = match what {
                 View::Page(page) => Some(frame().child(command(&page.as_str().to_owned()))),
-                View::Changes(_) | View::File(_) => None,
+                View::Changes(_) | View::File(_) | View::Entry(_) => None,
             };
             ("Open this page?".into(), scene.place_of(pane), body)
         }
-        Action::Files { pane, folder, what } => {
-            // What is in the folder of the explorer needs only its name.
-            let at = |path: &String| {
-                let inside = path.strip_prefix(folder.trim_end_matches('/'));
-                let inside = inside.and_then(|path| path.strip_prefix('/'));
-                let inside = inside.filter(|path| !path.is_empty() && !path.starts_with('~'));
-                let path = inside.map_or_else(|| from_home(path, folder), str::to_owned);
-                hosts::display(&path)
-            };
+        Action::Files {
+            pane,
+            folder,
+            home,
+            what,
+        } => {
+            let at = |path: &String| exactly(path, folder, home.as_deref());
             let (what, paths) = match what {
                 Files::Download(those) => ("Download?".into(), those.paths.as_slice()),
                 Files::Move { those, folder } => {
                     (format!("Move to {}?", at(folder)), those.paths.as_slice())
                 }
                 Files::Rename { path, name } => (
-                    format!("Rename to {}?", hosts::display(name)),
+                    format!("Rename to {}?", exact(name)),
                     std::slice::from_ref(path),
                 ),
                 Files::NewFolder(path) => ("Make this folder?".into(), std::slice::from_ref(path)),
             };
+            let more = paths.len().saturating_sub(MOST_NAMED);
+            let more = (more > 0).then(|| caption(format!("and {more} more")));
+            let named: Vec<_> = paths.iter().take(MOST_NAMED).map(at).collect();
+            let body = frame().children(named.iter().map(command)).children(more);
             let place = [
                 scene.place_of(pane),
-                hosts::display(&from_home(folder, folder)),
+                exact(&from_home(folder, home.as_deref())),
             ];
-            let body = files(&mut paths.iter().map(at));
             (what, place.join(" · "), Some(body))
         }
         Action::Run(KeyCommand::UndoMove) => {
             let last = match &ask.job.ground {
-                Some(Ground::Moved(Some(last))) => Some(last),
+                Some(Ground::Moved(Some((_, last)))) => Some(last),
                 _ => None,
             };
+            let host = last.and_then(|last| last.host.as_deref());
+            let place = format!("On {}", host.unwrap_or("this computer"));
+            // All of it: each entry could go back into another folder.
             let body = last.map(|last| {
-                let now = last.steps.iter().map(|step| from_home(&step.to, &step.to));
-                files(&mut now.map(|path| hosts::display(&path)))
+                let ways = last.back().into_iter().map(|back| {
+                    let way = div().flex().flex_col().gap(chrome_rems(4.));
+                    way.child(caption(sentence(&back.way)))
+                        .child(frame().child(command(&back.names.join(", "))))
+                });
+                let body = div().flex().flex_col().gap(chrome_rems(8.));
+                body.children(ways)
             });
-            let place = last.into_iter().flat_map(|last| {
-                let host = last.host.as_deref().map(hosts::display);
-                [says_moved(&last.steps), host].into_iter().flatten()
-            });
-            let place = place.collect::<Vec<_>>().join(" · ");
             (format!("{}?", KeyCommand::UndoMove.title()), place, body)
         }
         Action::Split {
@@ -2759,4 +2774,29 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             let hint = caption(HIDES.into()).text_color(cx.theme().warning);
             list.child(hint.pt(chrome_rems(4.)))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exactly;
+
+    #[test]
+    fn a_question_says_exactly_which_file_it_is() {
+        for (path, shown) in [
+            ("/home/me/app/docs/a.md", "\"docs/a.md\""),
+            ("/home/me/app", "\"~/app\""),
+            ("/home/me/app/~", "\"~/app/~\""),
+            ("/home/me/b.md", "\"~/b.md\""),
+            ("/home/you/app/a.md", "\"/home/you/app/a.md\""),
+            ("/home/me/app/@this-computer", "\"@this-computer\""),
+            ("/home/me/app/a\u{2028}b", "\"a\\u2028b\""),
+            ("/home/me/app/a\u{fffd}b", "\"a\u{fffd}b\""),
+            ("/home/me/app/a\u{202e}gpj.exe", "\"a\\u202egpj.exe\""),
+            ("/home/me/app/a.md ", "\"a.md \""),
+        ] {
+            let told = exactly(path, "/home/me/app", Some("/home/me"));
+            assert_eq!(told, shown, "{path:?}");
+        }
+        assert_eq!(exactly("/etc", "/", None), "\"etc\"");
+    }
 }

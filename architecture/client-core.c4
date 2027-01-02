@@ -121,14 +121,17 @@ model {
     }
 
     client_assistant = component 'client_assistant' {
-      description 'What the assistant knows and may do, without a model or a window: its instructions, the workspace and the known hosts as text with short references that the app resolves, the fixed set of actions and which of them have to be in view, the gate that lets them begin, has them judged or leaves them to the user, the goals that are still open, and what counts as a spoken yes, no or stop.'
+      description 'What the assistant knows and may do, without a model or a window: its instructions, the workspace and the known hosts as text with short references that the app resolves, the fixed set of actions and which of them have to be in view, the gate that lets them begin, has them judged or leaves them to the user, the goals that are still open, which files a call means and how they are named to whoever decides, and what counts as a spoken yes, no or stop.'
       metadata { module 'splitty_client_core::assistant' }
     }
 
     client_assistant -> client_workspace 'Name Screens, panes and the side of a split'
     client_assistant -> keymap 'Offer the commands of the application'
     client_assistant -> client_settings 'Name the settings that a request may change'
-    client_assistant -> external_links 'Open only validated web addresses'
+    client_assistant -> external_links 'Open only validated web addresses, and find the path that a call means'
+    client_assistant -> client_document 'Describe moves and new names of files and what has become of them'
+    client_assistant -> client_transfers 'Say why a file was not moved'
+    client_assistant -> splitty.core.mux 'Write invisible characters of a name so that they are seen'
     client_assistant -> splitty.core.assistant_skills 'Skill data and its limits'
 
     client_shell_profiles = component 'client_shell_profiles' {

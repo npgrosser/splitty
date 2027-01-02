@@ -35,10 +35,15 @@ fn last_part(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// What a comparison begins with that somebody calls so who is in `folder`: a
-/// branch, also without what stands before its last `/`, or the folder of another
-/// worktree. The error names those that are there.
-fn start_called(name: &str, folder: &str, found: &Choices) -> Result<Start, String> {
+/// What a comparison begins with that somebody calls so who is in `folder` and
+/// knows `home` as `~`: a branch, also without what stands before its last `/`,
+/// or the folder of another worktree. The error names those that are there.
+fn start_called(
+    name: &str,
+    folder: &str,
+    home: Option<&str>,
+    found: &Choices,
+) -> Result<Start, String> {
     let branches = || found.branches.iter();
     // Everywhere else what stands before a name can be a part of it.
     let is_copy = |branch: &String| {
@@ -52,7 +57,7 @@ fn start_called(name: &str, folder: &str, found: &Choices) -> Result<Start, Stri
     let short: Vec<_> = branches()
         .filter(|it| is_last(it) && !is_copy(it))
         .collect();
-    let path = path_from(name, folder);
+    let path = path_from(name, folder, home);
     let worktrees = || found.worktrees.iter().map(|worktree| &worktree.path);
     let there: Vec<_> = worktrees()
         .filter(|it| path.as_ref() == Some(it) || is_last(it))
@@ -163,9 +168,13 @@ impl Workspace {
             View::Changes(Some(from)) => {
                 return self.compare_beside(pane, source, screen, from, cx);
             }
-            View::File(path) => {
+            View::File(_) | View::Entry(_) => {
                 let folder = self.folder_of(pane, cx);
-                let locate = |folder: Option<&str>| located(path, folder);
+                let locate = |folder: Option<&str>| match what {
+                    View::File(path) => located(path, folder),
+                    View::Entry(file) => Some(file.clone()),
+                    View::Changes(_) | View::Page(_) => None,
+                };
                 if !self.open_file(source, pane.pane_id(), folder, locate, cx) {
                     return Err("This path does not work there. Give the whole path".into());
                 }
@@ -199,6 +208,7 @@ impl Workspace {
         }
         let folder = self.folder_of(pane, cx);
         let folder = folder.ok_or("The working directory is not known")?;
+        let home = self.home_on(pane.source_id(), cx);
         let (reply, mut answer) = mpsc::channel(1);
         let is_last_commit = from.eq_ignore_ascii_case(LAST_COMMIT);
         if !is_last_commit {
@@ -210,7 +220,7 @@ impl Workspace {
             let start = match is_last_commit {
                 true => Start::Branch(Some(LAST_COMMIT.into())),
                 false => match answer.recv().await {
-                    Some(Ok(found)) => start_called(&from, &folder, &found)?,
+                    Some(Ok(found)) => start_called(&from, &folder, home.as_deref(), &found)?,
                     Some(Err(code)) => return Err(no_branches(&code).into()),
                     None => return Err(no_branches("not_sent").into()),
                 },
@@ -332,7 +342,8 @@ mod tests {
             branches: branches.map(Into::into).into(),
             worktrees: vec![worktree("/home/me/trees/next"), worktree("/srv/export")],
         };
-        let start = |name: &str| start_called(name, "/home/me/app", &found);
+        let home = Some("/home/me");
+        let start = |name: &str| start_called(name, "/home/me/app", home, &found);
         let branch = |name: &str| Ok(Start::Branch(Some(name.into())));
         for (name, is) in [
             ("main", "main"),
@@ -348,6 +359,7 @@ mod tests {
         for (name, path) in [
             ("next", "/home/me/trees/next"),
             ("../trees/next", "/home/me/trees/next"),
+            ("~/trees/next", "/home/me/trees/next"),
             ("/srv/export", "/srv/export"),
         ] {
             assert_eq!(start(name), Ok(Start::Worktree(path.into())), "{name}");

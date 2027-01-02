@@ -34,6 +34,22 @@ fn machine(target: &str) -> &str {
     target.rsplit('@').next().unwrap_or(target)
 }
 
+/// What each host is called: its short name, unless an earlier one has that or
+/// another one is reached by it. Then it is where SSH goes.
+fn names_of_their_own(hosts: &[(&str, &str)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (target, short) in hosts {
+        let short = hosts::display(short);
+        let mut others = hosts.iter().filter(|(other, _)| other != target);
+        let is_reached = others.any(|(other, _)| hosts::display(other) == short);
+        names.push(match is_reached || names.contains(&short) {
+            true => hosts::display(target),
+            false => short,
+        });
+    }
+    names
+}
+
 /// A host as the user speaks of it.
 pub(super) struct Known {
     pub(super) name: String,
@@ -72,21 +88,20 @@ impl Workspace {
         let is_near = |target: &str| near.iter().any(|(near, _)| *near == target);
         let far = saved.filter(|(target, _)| *target != OWN_MACHINE && !is_near(target));
         let far: Vec<_> = far.collect();
-        let mut hosts: Vec<Known> = Vec::new();
-        for (target, source) in near.into_iter().chain(far) {
+        let all: Vec<_> = near.into_iter().chain(far).collect();
+        let named = all.iter().map(|(target, _)| {
             let alias = self.hosts.accepted_alias(model.lifecycle_token(), target);
             let alias = alias.filter(|alias| !alias.is_empty());
-            let mut name = hosts::display(alias.unwrap_or_else(|| machine(target)));
-            if hosts.iter().any(|known| known.name == name) {
-                name = hosts::display(target);
-            }
-            hosts.push(Known {
-                name,
-                target: target.to_owned(),
-                source,
-            });
-        }
-        hosts
+            (*target, alias.unwrap_or_else(|| machine(target)))
+        });
+        let names = names_of_their_own(&named.collect::<Vec<_>>());
+        let hosts = all.into_iter().zip(names);
+        let hosts = hosts.map(|((target, source), name)| Known {
+            name,
+            target: target.to_owned(),
+            source,
+        });
+        hosts.collect()
     }
 
     /// The Screens that ran on a host when it was last connected, as far as
@@ -169,11 +184,32 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::machine;
+    use super::{machine, names_of_their_own};
 
     #[test]
     fn a_host_is_named_without_its_account() {
         assert_eq!(machine("someone@build.example"), "build.example");
         assert_eq!(machine("build"), "build");
+    }
+
+    #[test]
+    fn no_two_hosts_have_the_same_name() {
+        for (hosts, names) in [
+            (
+                &[("me@build", "build"), ("root@build", "build")][..],
+                ["build", "root@build"],
+            ),
+            (
+                &[("me@build", "build"), ("build", "build")],
+                ["me@build", "build"],
+            ),
+            (
+                &[("build", "build"), ("me@build", "build")],
+                ["build", "me@build"],
+            ),
+            (&[("me@a", "b"), ("b", "c")], ["me@a", "c"]),
+        ] {
+            assert_eq!(names_of_their_own(hosts), names, "{hosts:?}");
+        }
     }
 }

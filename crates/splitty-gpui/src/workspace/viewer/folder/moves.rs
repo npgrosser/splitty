@@ -122,7 +122,7 @@ fn undo_of(done: &[Step]) -> Vec<Arrange> {
 }
 
 /// What has happened, for a notice. Nothing where that is in view.
-pub(in crate::workspace) fn says_moved(done: &[Step]) -> Option<String> {
+fn says_moved(done: &[Step]) -> Option<String> {
     let first = done.first()?;
     let (from, old) = split(first.from.as_deref()?)?;
     let (to, name) = split(&first.to)?;

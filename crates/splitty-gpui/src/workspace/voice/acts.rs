@@ -8,6 +8,7 @@ use super::*;
 use crate::terminal::Progress;
 use crate::voice::Voice;
 use crate::workspace::agent::{Addressee, Letter};
+use crate::workspace::recent::Machine;
 use splitty_client_core::assistant::{
     is_same, Action, Beside, LastMove, Link, Outcome, Scene, Shot, Stage, Stroke, Target, CHANGED,
     NO_PROGRAM, PICTURED, UNSEEN, UNSTEADY,
@@ -111,8 +112,9 @@ pub(super) enum Ground {
     Shown(String),
     /// The pane that the user is in, for a command that is about that one.
     Focus(Option<PaneKey>),
-    /// What was moved last, for the command that takes it back.
-    Moved(Option<LastMove>),
+    /// What was moved last, and on which computer, for the command that takes it
+    /// back. Two of them can be called the same one after the other.
+    Moved(Option<(Machine, LastMove)>),
 }
 
 impl Ground {
@@ -941,6 +943,12 @@ impl Workspace {
         let now = cx.background_executor().now();
         let is_now = |agreed: Instant| now.duration_since(agreed) < AT_ONCE;
         job.takes_any &= job.agreed.is_some_and(is_now) && window.is_window_active();
+        if job.action == Action::Run(KeyCommand::UndoMove) {
+            let last = self.voice_scene(cx).last_move;
+            if let Some(why) = last.and_then(|last| last.is_too_much()) {
+                return self.assistant_reports(job.report(), Err(why), window, cx);
+            }
+        }
         let may_read = job.may_read || Voice::settings(cx).contents;
         if matches!(job.action, Action::Read(_) | Action::Look(_)) && !may_read {
             return self.assistant_asks(*job, SharedString::default(), window, cx);
@@ -1149,7 +1157,8 @@ impl Workspace {
     pub(super) fn ground_of(&self, action: &Action, cx: &mut App) -> Option<Ground> {
         let scene = self.voice_scene(cx);
         if *action == Action::Run(KeyCommand::UndoMove) {
-            return Some(Ground::Moved(scene.last_move));
+            let machine = self.last_move().map(|(machine, _)| machine.clone());
+            return Some(Ground::Moved(machine.zip(scene.last_move)));
         }
         if action.needs_focus() {
             let focused = scene.focused().map(|pane| pane.key.clone());
@@ -1324,9 +1333,11 @@ impl Workspace {
                 self.arrange_screen(screen, before.clone(), cx)
             }
             Action::View { pane, what } => self.view_beside(pane, what, cx),
-            Action::Files { pane, what, .. } => {
+            Action::Files {
+                pane, home, what, ..
+            } => {
                 self.mark(Target::Pane(pane.clone()), cx);
-                self.with_files(pane, what, cx)
+                self.with_files(pane, what, home.clone(), cx)
             }
             Action::Note { pane, text } => {
                 self.mark(Target::Pane(pane.clone()), cx);
@@ -1446,8 +1457,9 @@ impl Workspace {
                 }
             }
             Action::Run(KeyCommand::UndoMove) => {
+                let home = self.voice_scene(cx).last_move.and_then(|last| last.home);
                 let ends = self.undo_move(cx)?;
-                Ok(files::told(ends, cx))
+                Ok(files::told(ends, home, cx))
             }
             Action::Run(command) => {
                 let asks = Voice::settings(cx).asks;

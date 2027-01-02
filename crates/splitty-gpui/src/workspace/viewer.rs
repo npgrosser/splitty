@@ -14,7 +14,7 @@ mod folder;
 mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
 pub(crate) use folder::EntryDrag;
-pub(super) use folder::{into_folder, says_moved, Ended, Explorers};
+pub(super) use folder::{into_folder, Ended, Explorers};
 pub(super) use links::AwaitedPlace;
 mod trust;
 pub(super) use trust::HtmlTrust;

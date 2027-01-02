@@ -1,7 +1,9 @@
 //! The assistant works with files: in an explorer, as the user does, and with
 //! the changes from another branch.
 use super::*;
-use splitty_client_core::assistant::Explorer;
+use crate::workspace::recent::Machine;
+use crate::workspace::viewer::into_folder;
+use splitty_client_core::assistant::{Explorer, LastMove, Target};
 use splitty_client_core::capability;
 use splitty_client_core::document::entries::{split, Action as Arrange, Outcome as Arranged, Step};
 use splitty_client_core::document::folders::{Entry, Kind, Listing};
@@ -19,7 +21,8 @@ struct Shop<'a> {
     view: Entity<Workspace>,
     receiver: mpsc::Receiver<WorkerCommand>,
     revision: u64,
-    /// Whatever has opened since, behind the terminal.
+    /// Whatever has opened since, behind the terminal. Nothing where it has
+    /// closed again.
     opened: Vec<Value>,
     /// What it was told to do.
     did: Vec<String>,
@@ -61,12 +64,43 @@ impl Shop<'_> {
         update(self.window, &self.view, |w, _, _| run(w))
     }
 
+    fn explorers(&mut self) -> Vec<(PaneKey, Explorer)> {
+        update(self.window, &self.view, |w, _, cx| {
+            w.voice_scene(cx).explorers()
+        })
+    }
+
     /// The explorer, and what it shows now.
     fn explorer(&mut self) -> (PaneKey, Explorer) {
-        let shown = update(self.window, &self.view, |w, _, cx| {
-            w.voice_scene(cx).explorers()
+        self.explorers().into_iter().next().unwrap()
+    }
+
+    /// Another explorer opens before the terminal.
+    fn opens(&mut self, folder: &str) {
+        let source = json!({"kind": "file", "path": folder});
+        let pane = json!({"role": "viewer", "viewer": {"revision": 1, "source": source}});
+        self.opened.push(pane);
+        self.changes();
+        let id = format!("p{}", self.opened.len() + 1);
+        update(self.window, &self.view, |w, window, cx| {
+            let pane = w.selected_model().unwrap().pane_key(&id);
+            w.bring_into_view(&Target::Pane(pane), window, cx).unwrap();
         });
-        shown.into_iter().next().unwrap()
+        self.comes(folder, |shop| {
+            let explorers = shop.explorers();
+            let mut folders = explorers.iter().map(|(_, it)| it.directory.as_str());
+            folders.any(|shown| shown == folder).then_some(())
+        });
+    }
+
+    /// The user writes this to the assistant, once that knows where the skills
+    /// are.
+    fn asks_for(&mut self, text: &str) {
+        tap(self.window, OPENS);
+        self.comes("the skills", |shop| {
+            shop.updates(|w| w.voice.library.skills_folder())
+        });
+        goes_on(self.window, text);
     }
 
     /// The window hears which panes there are.
@@ -80,7 +114,8 @@ impl Shop<'_> {
         let mut panes =
             json!({"p0": {"id": "p0", "sessionId": "s0", "cwd": SHOP}, "p1": file("p1", SHOP)});
         let mut left = vec!["p0".to_owned()];
-        for (at, pane) in self.opened.iter().enumerate() {
+        let opened = self.opened.iter().enumerate();
+        for (at, pane) in opened.filter(|(_, pane)| !pane.is_null()) {
             let id = format!("p{}", at + 2);
             panes[&id] = pane.clone();
             panes[&id]["id"] = id.clone().into();
@@ -196,6 +231,22 @@ impl Shop<'_> {
                     let listing = FolderData::Listing(listing.into());
                     let (id, result) = (read.id, Ok(listing));
                     self.reads(pane, ViewerContent::Folder { id, result });
+                }
+                Command::TemplateApi {
+                    connection,
+                    request_id,
+                    request,
+                } => {
+                    let outcome = match request {
+                        TemplateApiRequest::Skills(_) => skills(&[]),
+                        TemplateApiRequest::List => {
+                            let none = TemplateCatalogSnapshot::ui_test_fixture(*connection, &[]);
+                            TemplateApiOutcome::Catalog(Arc::new(none))
+                        }
+                        other => panic!("{other:?}"),
+                    };
+                    let asked = (*connection, *request_id);
+                    answers_library(self.window, &self.view, asked, outcome);
                 }
                 Command::AskFolder(request) => {
                     let answer = match &request.ask {
@@ -313,7 +364,7 @@ fn it_works_with_files_in_an_explorer() {
         let load = |id, paths: &[&str]| step(id, "download", json!({"pane": "p2", "paths": paths}));
         mind.respond("r2", [undo, load("c5", &["src", ".env"])])
             .await;
-        let back = "\\\"/srv/shop/docs/b.md\\\" becomes \\\"/srv/shop/docs/a.md\\\" again";
+        let back = "in \\\"/srv/shop/docs\\\": \\\"b.md\\\" becomes \\\"a.md\\\"";
         for what in [back, "download \\\"/srv/shop/src\\\""] {
             let question = mind.judged(&harmless()).await;
             assert!(question.contains(what), "{question}");
@@ -369,7 +420,7 @@ fn it_works_with_files_in_an_explorer() {
             shop.updates(|w| w.explorers.downloads = Some(into));
             click(shop.window, "folder-row-a.md");
             let _directory = speech(shop.window, &service, Some(key()), typing());
-            asks_for(shop.window, "räum hier auf");
+            shop.asks_for("räum hier auf");
             shop.comes("the end", |_| is_told.try_recv().ok());
             let expected = [
                 "make /srv/shop/docs",
@@ -425,7 +476,7 @@ fn it_asks_before_it_moves_files_and_leaves_uploads_to_the_user() {
             let mut settings = typing();
             settings.asks = Asks::Always;
             let _directory = speech(shop.window, &service, Some(key()), settings);
-            asks_for(shop.window, "räum hier auf");
+            shop.asks_for("räum hier auf");
             shop.comes("the question", |shop| {
                 let asked = asks(shop.window, &shop.view);
                 let is_it = matches!(asked.as_slice(), [Action::Files { .. }]);
@@ -481,7 +532,7 @@ fn a_step_is_about_the_files_that_were_meant() {
             settings.asks = Asks::Always;
             let _directory = speech(shop.window, &service, Some(key()), settings);
             click(shop.window, "folder-row-a.md");
-            asks_for(shop.window, "räum hier auf");
+            shop.asks_for("räum hier auf");
             shop.comes("its turn", |_| is_told.try_recv().ok());
             // By its call a file of the same name is chosen in another folder.
             click(shop.window, "folder-row-src");
@@ -536,4 +587,135 @@ fn a_step_is_about_the_files_that_were_meant() {
         });
     });
     script.join().unwrap();
+}
+
+/// assistant, A Fixed Set Of Actions (The explorer goes elsewhere), and
+/// access-control, What The Assistant Is Told (Two homes on one computer): `~`
+/// is one folder on a computer, whichever explorer a call is about. One that the
+/// model has not been told of yet does nothing for it.
+#[test]
+fn a_path_means_the_same_in_every_explorer() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (opens, mut has_opened) = mpsc::unbounded_channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        let list = told(&mind.asked().await).join("\n");
+        for line in [
+            "p2 file explorer in \"~/app\"",
+            "p3 file explorer in \"/home/you/app\"",
+        ] {
+            assert!(list.contains(line), "{list}");
+        }
+        let rename = |id, pane: &str, path: &str| {
+            let arguments = json!({"pane": pane, "path": path, "name": "b.md"});
+            act(id, "rename_file", "Aufräumen", false, arguments)
+        };
+        let calls = [rename("c1", "p3", "a.md"), rename("c2", "p3", "~/a.md")];
+        mind.respond("r1", calls).await;
+        for path in ["/home/you/app/a.md", "~/a.md"] {
+            let question = mind.judged(&harmless()).await;
+            let what = format!("rename \\\"{path}\\\" to \\\"b.md\\\"");
+            assert!(question.contains(&what), "{question}");
+        }
+        let results = told(&mind.asked().await);
+        let expected = [
+            "c1: \"/home/you/app/a.md\" is now \"/home/you/app/b.md\"",
+            "c2: \"~/a.md\" is now \"~/b.md\"",
+        ];
+        assert_eq!(results[..2], expected);
+        tells.send(()).unwrap();
+        has_opened.recv().await.unwrap();
+        mind.respond("r2", [rename("c3", "p5", "a.md")]).await;
+        let results = told(&mind.asked().await);
+        let refused = "c3: Problem: This file explorer has shown other things";
+        assert!(results[0].starts_with(refused), "{}", results[0]);
+        tells.send(()).unwrap();
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        with_shop(window, view, |shop| {
+            shop.opens("/home/me/app");
+            shop.opens("/home/you/app");
+            let _directory = speech(shop.window, &service, Some(key()), typing());
+            shop.asks_for("räum hier auf");
+            shop.comes("its turn", |_| is_told.try_recv().ok());
+            shop.opens("/home/me/new");
+            opens.send(()).unwrap();
+            shop.comes("the end", |_| is_told.try_recv().ok());
+            let expected = [
+                "rename /home/you/app/a.md b.md",
+                "rename /home/me/a.md b.md",
+            ];
+            assert_eq!(shop.did, expected);
+
+            // That stays so when the first one is gone.
+            (shop.opened[0], shop.opened[2]) = (Value::Null, Value::Null);
+            shop.changes();
+            let all = shop.explorers();
+            let shown = all
+                .iter()
+                .map(|(_, it)| (&*it.directory, it.home.as_deref()));
+            let home = Some("/home/me");
+            let expected = [("/home/you/app", home), (SHOP, home)];
+            assert_eq!(shown.collect::<Vec<_>>(), expected);
+        });
+    });
+    script.join().unwrap();
+}
+
+/// assistant, What Waits For The User (More than anybody reads): nobody decides
+/// about what they cannot read, and it does not happen.
+#[test]
+fn it_leaves_what_is_too_much_to_the_user() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        mind.asked().await;
+        let undo = json!({"name": "Undo Move or Rename"});
+        let undo = act("c1", "command", "Zurück", false, undo);
+        mind.respond("r1", [undo]).await;
+        let results = told(&mind.asked().await);
+        let why = "c1: Problem: The last move was about 2000 files, too many to name here";
+        assert!(results[0].starts_with(why), "{}", results[0]);
+        tells.send(()).unwrap();
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        with_shop(window, view, |shop| {
+            let (explorer, _) = shop.explorer();
+            let all: Vec<_> = (0..2000).map(|n| format!("/srv/shop/{n}.md")).collect();
+            let ends = update(shop.window, &shop.view, |w, _, cx| {
+                w.arrange_by_path(&explorer, into_folder(&all, "/srv/all"), cx)
+            });
+            ends.unwrap().detach();
+            shop.comes("the move", |shop| {
+                let moved = shop.updates(|w| w.last_move().map(|(_, steps)| steps.len()));
+                moved.filter(|steps| *steps == all.len())
+            });
+            let did = shop.did.len();
+            let _directory = speech(shop.window, &service, Some(key()), typing());
+            shop.asks_for("nimm das zurück");
+            shop.comes("the end", |_| is_told.try_recv().ok());
+            assert_eq!(shop.did.len(), did);
+        });
+    });
+    script.join().unwrap();
+}
+
+#[test]
+fn a_yes_to_take_back_holds_on_one_computer() {
+    let moved = |target: &str| {
+        let step = Step {
+            from: Some("/srv/a".into()),
+            to: "/srv/b".into(),
+        };
+        let last = LastMove {
+            host: Some("devbox".into()),
+            home: None,
+            steps: [step].into(),
+        };
+        Ground::Moved(Some((Machine::Host(target.into()), last)))
+    };
+    assert!(moved("devbox").is_still(&moved("devbox")));
+    assert!(!moved("me@devbox").is_still(&moved("devbox")));
 }

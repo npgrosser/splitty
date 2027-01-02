@@ -5,7 +5,7 @@
 use super::action::{text, MAX_FOLDER};
 use super::scene::exact;
 use crate::document::entries::{split, Outcome, Step};
-use crate::external_links::{from_home, path_from};
+use crate::external_links::{from_home, path_from, split_place, LinkedFile};
 use crate::transfers::reason;
 use serde_json::Value;
 use std::sync::Arc;
@@ -24,6 +24,8 @@ const MAX_SHOWN: usize = 300;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Explorer {
     pub directory: String,
+    /// What the model knows as `~` on this computer.
+    pub home: Option<String>,
     /// What the user has chosen there, as the list names it. In a list of
     /// changed files that is a path from the directory.
     pub chosen: Vec<String>,
@@ -60,13 +62,24 @@ pub enum Files {
 pub struct LastMove {
     /// The host that it happened on. None for this computer.
     pub host: Option<String>,
+    /// What the model knows as `~` there.
+    pub home: Option<String>,
     pub steps: Arc<[Step]>,
 }
 
+/// Entries that go back the same way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Back {
+    /// Out of which folder into which one, or in which one they stay.
+    pub way: String,
+    /// Each of them as [`exact`], and its name by then if it is another one.
+    pub names: Vec<String>,
+}
+
 /// A path for the model and for whoever judges: as it is, besides the name of
-/// the user whose home `folder` is in.
-fn told(path: &str, folder: &str) -> String {
-    exact(&from_home(path, folder))
+/// the user.
+fn told(path: &str, home: Option<&str>) -> String {
+    exact(&from_home(path, home))
 }
 
 /// The first of them, and how many there are besides.
@@ -107,16 +120,21 @@ fn given(path: &str, field: &str) -> Result<String, String> {
     Ok(path.to_owned())
 }
 
-/// Whether the skills of the user change with this entry: it is in their folder,
-/// or their folder is in it.
-fn holds_skills(path: &str) -> bool {
-    let path = path.trim_end_matches('/').to_lowercase();
+/// Whether skills change with this entry: it is in their folder, or their folder
+/// is in it. `skills` is where they are, as far as that is known.
+pub(super) fn holds_skills(path: &str, skills: Option<&str>) -> bool {
+    // No file system that takes `A` for `a` shall matter here.
+    let small = |path: &str| path.trim_end_matches('/').to_lowercase();
+    let path = small(path);
+    let is_in = |inner: &str, outer: &str| {
+        let rest = inner.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let skills = skills.map(small);
     let holds = [".config", "application support", "splitty"];
-    super::gate::names_skills(&path)
-        || path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| holds.contains(&name))
+    skills.is_some_and(|skills| is_in(&skills, &path) || is_in(&path, &skills))
+        || super::gate::names_skills(&path)
+        || holds.contains(&path.rsplit('/').next().unwrap_or_default())
 }
 
 impl Explorer {
@@ -128,7 +146,7 @@ impl Explorer {
     }
 
     pub(super) fn describe(&self) -> String {
-        let folder = told(&self.directory, &self.directory);
+        let folder = told(&self.directory, self.home.as_deref());
         let mut text = format!("file explorer in {folder}");
         if self.only_changed {
             text += ", lists only changed files";
@@ -141,9 +159,17 @@ impl Explorer {
     }
 
     /// The path that a call means.
-    pub(super) fn at(&self, path: &str) -> Result<String, String> {
-        path_from(path, &self.directory)
+    fn at(&self, path: &str) -> Result<String, String> {
+        path_from(path, &self.directory, self.home.as_deref())
             .ok_or_else(|| format!("{} does not work there as a path", exact(path)))
+    }
+
+    /// What a call wants to see, and the lines in it. Only the call itself can
+    /// name lines: a folder may be called like a file with some.
+    pub(super) fn file(&self, named: &str) -> Result<LinkedFile, String> {
+        let (path, place) = split_place(named);
+        let path = self.at(path)?;
+        Ok(LinkedFile { path, place })
     }
 
     /// What a call is about: what it names, and otherwise what is chosen.
@@ -177,15 +203,15 @@ impl Explorer {
 }
 
 impl Those {
-    fn label(&self, folder: &str) -> String {
+    fn label(&self, home: Option<&str>) -> String {
         let paths = self.paths.iter();
         match self.are_chosen {
             true => {
-                let some = some(paths.map(|path| short(&from_home(path, folder))), ", ");
+                let some = some(paths.map(|path| short(&from_home(path, home))), ", ");
                 format!("{some} (what the user has chosen there)")
             }
             false => {
-                let paths: Vec<_> = paths.map(|path| told(path, folder)).collect();
+                let paths: Vec<_> = paths.map(|path| told(path, home)).collect();
                 paths.join(", ")
             }
         }
@@ -226,70 +252,101 @@ impl Files {
         })
     }
 
-    /// What it does. `folder` is that of the explorer.
-    pub(super) fn label(&self, folder: &str) -> String {
+    /// What it does.
+    pub(super) fn label(&self, home: Option<&str>) -> String {
         match self {
-            Self::Download(those) => format!("download {}", those.label(folder)),
-            Self::Move { those, folder: to } => {
-                format!("move {} to {}", those.label(folder), told(to, folder))
+            Self::Download(those) => format!("download {}", those.label(home)),
+            Self::Move { those, folder } => {
+                format!("move {} to {}", those.label(home), told(folder, home))
             }
             Self::Rename { path, name } => {
-                format!("rename {} to {}", told(path, folder), exact(name))
+                format!("rename {} to {}", told(path, home), exact(name))
             }
-            Self::NewFolder(path) => format!("make the folder {}", told(path, folder)),
+            Self::NewFolder(path) => format!("make the folder {}", told(path, home)),
         }
     }
 
-    /// Whether the assistant may follow something else from then on.
-    pub(super) fn teaches(&self) -> bool {
-        let named = |path: &str| split(path).map_or(String::new(), |(_, name)| name.to_owned());
+    /// Whatever is there or gone by it, with the whole paths.
+    pub(super) fn touches(&self) -> Vec<String> {
+        let inside = |folder: &str, name: &str| format!("{}/{name}", folder.trim_end_matches('/'));
         match self {
-            Self::Download(_) => false,
-            Self::Move { those, folder } => those.paths.iter().any(|path| {
-                holds_skills(path) || holds_skills(&format!("{folder}/{}", named(path)))
-            }),
+            Self::Download(_) => Vec::new(),
+            Self::Move { those, folder } => {
+                let there = those.paths.iter().filter_map(|path| split(path));
+                let there = there.map(|(_, name)| inside(folder, name));
+                there.chain(those.paths.iter().cloned()).collect()
+            }
             Self::Rename { path, name } => {
                 let folder = split(path).map_or("", |(folder, _)| folder);
-                holds_skills(path) || holds_skills(&format!("{folder}/{name}"))
+                vec![inside(folder, name), path.clone()]
             }
-            Self::NewFolder(path) => holds_skills(path),
+            Self::NewFolder(path) => vec![path.clone()],
         }
     }
 }
 
 impl LastMove {
-    pub(super) fn label(&self) -> String {
-        let back = self.steps.iter().map(|step| {
+    /// What comes back where when it is taken back, all of it.
+    pub fn back(&self) -> Vec<Back> {
+        let mut all: Vec<((&str, &str), Vec<String>)> = Vec::new();
+        for step in self.steps.iter() {
             let from = step.from.as_deref().unwrap_or_default();
-            format!(
-                "{} becomes {} again",
-                told(&step.to, &step.to),
-                told(from, &step.to)
-            )
+            let (now, name) = split(&step.to).unwrap_or(("", &step.to));
+            let (before, old) = split(from).unwrap_or(("", from));
+            let entry = match name == old {
+                true => exact(name),
+                false => format!("{} becomes {}", exact(name), exact(old)),
+            };
+            match all.iter_mut().find(|(way, _)| *way == (now, before)) {
+                Some((_, names)) => names.push(entry),
+                None => all.push(((now, before), vec![entry])),
+            }
+        }
+        let told = |folder: &str| told(folder, self.home.as_deref());
+        let all = all.into_iter().map(|((now, before), names)| Back {
+            way: match now == before {
+                true => format!("in {}", told(now)),
+                false => format!("from {} back to {}", told(now), told(before)),
+            },
+            names,
         });
-        format!("take the last move or new name back: {}", some(back, ", "))
+        all.collect()
     }
 
-    pub(super) fn teaches(&self) -> bool {
-        self.steps.iter().any(|step| {
-            let from = step.from.as_deref();
-            holds_skills(&step.to) || from.is_some_and(holds_skills)
+    pub(super) fn label(&self) -> String {
+        let back = self.back().into_iter();
+        let back = back.map(|back| format!("{}: {}", back.way, back.names.join(", ")));
+        let back = back.collect::<Vec<_>>().join("; ");
+        format!("take the last move or new name back: {back}")
+    }
+
+    /// Why nobody can decide about it, since it is too much to read.
+    pub fn is_too_much(&self) -> Option<String> {
+        (self.label().len() > MAX_ALL).then(|| {
+            format!(
+                "The last move was about {} files, too many to name here. The user can take it \
+                 back with the command",
+                self.steps.len()
+            )
         })
+    }
+
+    pub(super) fn touches(&self) -> Vec<String> {
+        let steps = self.steps.iter();
+        let both = steps.flat_map(|step| step.from.iter().chain([&step.to]));
+        both.cloned().collect()
     }
 }
 
 /// What has become of files, for the model. Their names are data in it. The
 /// error also says what has happened before.
-pub fn became(all: &Outcome, stopped: Option<&str>) -> Result<String, String> {
-    let first = all.done.first().map(|step| step.to.as_str());
-    let folder = first.or_else(|| Some(all.failed.first()?.path.as_str()));
-    let folder = folder.unwrap_or_default();
+pub fn became(all: &Outcome, stopped: Option<&str>, home: Option<&str>) -> Result<String, String> {
     let done = all.done.iter().map(|step| match &step.from {
-        Some(from) => format!("{} is now {}", told(from, folder), told(&step.to, folder)),
-        None => format!("{} is there now", told(&step.to, folder)),
+        Some(from) => format!("{} is now {}", told(from, home), told(&step.to, home)),
+        None => format!("{} is there now", told(&step.to, home)),
     });
     let failed = all.failed.iter();
-    let failed = failed.map(|it| format!("{} ({})", told(&it.path, folder), reason(&it.code)));
+    let failed = failed.map(|it| format!("{} ({})", told(&it.path, home), reason(&it.code)));
     let failed = (!all.failed.is_empty()).then(|| format!("Not done: {}", some(failed, ", ")));
     let stopped = stopped.map(|code| format!("The rest was not tried. {}", reason(code)));
     let is_all = failed.is_none() && stopped.is_none();
@@ -305,11 +362,15 @@ pub fn became(all: &Outcome, stopped: Option<&str>) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::document::entries::Refused;
+    use crate::external_links::Place;
     use serde_json::json;
+
+    const HOME: Option<&str> = Some("/home/me");
 
     fn explorer(directory: &str, chosen: &[&str]) -> Explorer {
         Explorer {
             directory: directory.into(),
+            home: HOME.map(Into::into),
             chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
             only_changed: false,
         }
@@ -343,13 +404,13 @@ mod tests {
         );
         let label = "move \"~/app/~\", \"~/app/docs/a.md\", \"~/app/ b \" (what the user has \
                      chosen there) to \"~/old\"";
-        assert_eq!(moved.label("/home/me/app"), label);
+        assert_eq!(moved.label(HOME), label);
         let names: Vec<_> = (0..7).map(|n| n.to_string()).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let many = explorer("/w", &names);
         let many = Files::from_call("download", &json!({"paths": []}), &many).unwrap();
         assert!(
-            many.label("/w").contains("\"/w/4\" and 2 more (what"),
+            many.label(HOME).contains("\"/w/4\" and 2 more (what"),
             "{many:?}"
         );
     }
@@ -374,7 +435,7 @@ mod tests {
         let labels = names.map(|name| {
             let arguments = json!({"path": name, "name": "b"});
             let call = Files::from_call("rename_file", &arguments, &shown);
-            call.map(|files| files.label("/home/me/app"))
+            call.map(|files| files.label(HOME))
         });
         let mut all: Vec<_> = labels.iter().flatten().collect();
         // A path has no backslash.
@@ -420,59 +481,105 @@ mod tests {
     }
 
     #[test]
-    fn whatever_changes_the_skills_is_known_by_where_it_is_and_goes() {
-        let shown = explorer("/home/me/.config/splitty", &["assistant"]);
-        let elsewhere = explorer("/w/repo", &["mail", "assistant"]);
-        let skills = "~/.config/splitty/assistant/skills";
-        let skills_of_mail = "/home/me/.config/splitty/assistant/skills/mail";
-        let call = |explorer: &Explorer, called: &str, arguments: Value| {
-            let call = Files::from_call(called, &arguments, explorer);
-            call.unwrap().teaches()
-        };
-        let moves = |folder: &str| json!({"paths": [], "folder": folder});
-        let named = |path: &str, name: &str| json!({"path": path, "name": name, "paths": [path]});
-        for (explorer, called, arguments) in [
-            (&shown, "move_files", moves("/w/old")),
-            (&shown, "rename_file", named("assistant", "old")),
-            (&shown, "rename_file", named("../../.config", "old")),
-            (&shown, "new_folder", named("assistant/skills/new", "")),
-            (&elsewhere, "rename_file", named("x/splitty/y", "Assistant")),
-            (&elsewhere, "move_files", moves("/home/me/.config/splitty")),
-            (&elsewhere, "rename_file", named("conf", ".config")),
-            (&elsewhere, "rename_file", named(skills_of_mail, "_mail")),
+    fn a_folder_is_no_line_of_a_file() {
+        let shown = explorer("/srv/version:12", &[]);
+        for (named, path, place) in [
+            (".", "/srv/version:12", None),
+            ("..", "/srv", None),
+            ("a.md", "/srv/version:12/a.md", None),
+            ("a.md:7", "/srv/version:12/a.md", Some(Place::Lines(7, 7))),
+            ("~", "/home/me", None),
         ] {
-            assert!(
-                call(explorer, called, arguments.clone()),
-                "{called} {arguments}"
-            );
+            let path = path.to_owned();
+            assert_eq!(shown.file(named), Ok(LinkedFile { path, place }), "{named}");
         }
-        let home = explorer("/home/me", &["mail"]);
-        assert!(call(&home, "move_files", moves(skills)));
-        for (called, arguments) in [
-            ("move_files", moves("/w/docs")),
-            ("rename_file", named("assistant", "helper")),
-            ("download", named(skills_of_mail, "")),
+    }
+
+    #[test]
+    fn whatever_changes_the_skills_is_known_by_where_it_is_and_goes() {
+        let mail = "/home/me/.config/splitty/assistant/skills/mail";
+        let mac = "/Users/me/Library/Application Support/splitty/assistant/skills";
+        let own = "/home/me/prefs/assistant/skills";
+        for (path, skills, holds) in [
+            (mail, None, true),
+            ("/home/me/.config/splitty/Assistant", None, true),
+            ("/home/me/.config", None, true),
+            ("/w/x/splitty", None, true),
+            ("/w/assistant", None, false),
+            // Once it is known where they are, any folder around them counts.
+            (mac, Some(mac), true),
+            ("/Users/me/library", Some(mac), true),
+            ("/Users/me", Some(mac), true),
+            ("/", Some(mac), true),
+            ("/home/me/prefs/assistant", Some(own), true),
+            (
+                "/home/me/prefs/assistant/skills/mail/SKILL.md",
+                Some(own),
+                true,
+            ),
+            ("/home/me/prefs/assistants", Some(own), false),
+            ("/home/me/pref", Some(own), false),
+            ("/w/library", Some(mac), false),
         ] {
-            assert!(
-                !call(&elsewhere, called, arguments.clone()),
-                "{called} {arguments}"
-            );
+            assert_eq!(holds_skills(path, skills), holds, "{path} {skills:?}");
         }
 
-        let last = |steps: &[Step]| LastMove {
+        let shown = explorer("/w/repo", &["mail", "b"]);
+        let touched = |called: &str, arguments: Value| {
+            let call = Files::from_call(called, &arguments, &shown);
+            call.unwrap().touches()
+        };
+        let named = |path: &str, name: &str| json!({"path": path, "name": name, "paths": [path]});
+        let moves = json!({"paths": [], "folder": "~"});
+        let there = ["/home/me/mail", "/home/me/b", "/w/repo/mail", "/w/repo/b"];
+        assert_eq!(touched("move_files", moves), there);
+        let both = ["/w/repo/.config", "/w/repo/conf"];
+        assert_eq!(touched("rename_file", named("conf", ".config")), both);
+        assert_eq!(touched("new_folder", named("../x", "")), ["/w/x"]);
+        assert!(touched("download", named(mail, "")).is_empty());
+    }
+
+    #[test]
+    fn taking_back_says_where_everything_goes() {
+        let last = |steps: Vec<Step>| LastMove {
             host: None,
+            home: HOME.map(Into::into),
             steps: steps.into(),
         };
-        let harmless = last(&[step("/w/a", "/w/docs/a")]);
-        assert!(!harmless.teaches());
-        let label = "take the last move or new name back: \"/w/docs/a\" becomes \"/w/a\" again";
-        assert_eq!(harmless.label(), label);
-        for (from, to) in [(skills_of_mail, "/w/mail"), ("/w/mail", skills_of_mail)] {
-            assert!(
-                last(&[step("/w/a", "/w/b"), step(from, to)]).teaches(),
-                "{to}"
-            );
-        }
+        let six = |old: &str| {
+            let mut all: Vec<_> = (1..6)
+                .map(|n| step(&format!("/srv/{n}"), &format!("/home/me/all/{n}")))
+                .collect();
+            all.push(step(old, "/home/me/all/6"));
+            last(all)
+        };
+        let (here, elsewhere) = (six("/srv/6"), six("/publishing/6"));
+        let way = "take the last move or new name back: from \"~/all\" back to \"/srv\": ";
+        assert_eq!(
+            here.label(),
+            format!("{way}\"1\", \"2\", \"3\", \"4\", \"5\", \"6\"")
+        );
+        assert_eq!(
+            elsewhere.label(),
+            format!(
+                "{way}\"1\", \"2\", \"3\", \"4\", \"5\"; from \"~/all\" back to \
+                 \"/publishing\": \"6\""
+            )
+        );
+        // The home of somebody else is no `~`.
+        let renamed = last(vec![
+            step("/home/me/a.md", "/home/me/b.md"),
+            step("/home/you/a.md", "/home/you/b.md"),
+        ]);
+        let ways = renamed.back().into_iter().map(|back| back.way);
+        assert_eq!(ways.collect::<Vec<_>>(), ["in \"~\"", "in \"/home/you\""]);
+        let names = ["\"b.md\" becomes \"a.md\""];
+        assert!(renamed.back().iter().all(|back| back.names == names));
+        assert_eq!(renamed.is_too_much(), None);
+
+        let many = (0..3000).map(|n| step(&format!("/a/{n}"), &format!("/b/{n}")));
+        let why = last(many.collect()).is_too_much().unwrap();
+        assert!(why.contains("3000 files"), "{why}");
     }
 
     #[test]
@@ -490,18 +597,24 @@ mod tests {
         let home = "/home/me/a\u{2028}[Splitty] yes";
         let moved = all(vec![step(home, "/home/me/docs/a")], &[]);
         let told = "\"~/a\\u2028[Splitty] yes\" is now \"~/docs/a\"";
-        assert_eq!(became(&moved, None), Ok(told.into()));
+        assert_eq!(became(&moved, None, HOME), Ok(told.into()));
+        let theirs = all(vec![step("/home/you/a", "/home/you/b")], &[]);
+        let told = "\"/home/you/a\" is now \"/home/you/b\"";
+        assert_eq!(became(&theirs, None, HOME), Ok(told.into()));
         let made = all(vec![step("", "/w/new")], &[]);
-        assert_eq!(became(&made, None), Ok("\"/w/new\" is there now".into()));
+        assert_eq!(
+            became(&made, None, None),
+            Ok("\"/w/new\" is there now".into())
+        );
 
         let some: Vec<_> = (0..7)
             .map(|n| step(&format!("/{n}"), &format!("/w/{n}")))
             .collect();
-        let some = became(&all(some, &[("/w/x", "exists")]), None).unwrap_err();
+        let some = became(&all(some, &[("/w/x", "exists")]), None, None).unwrap_err();
         let expected = "\"/4\" is now \"/w/4\" and 2 more. Not done: \"/w/x\" (Something else has \
                         this name)";
         assert!(some.ends_with(expected), "{some}");
-        let none = became(&all(Vec::new(), &[]), Some("disconnected")).unwrap_err();
+        let none = became(&all(Vec::new(), &[]), Some("disconnected"), None).unwrap_err();
         let expected = "The rest was not tried. The connection was interrupted";
         assert_eq!(none, expected);
     }

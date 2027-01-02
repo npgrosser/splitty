@@ -1,5 +1,6 @@
 //! What the assistant knows of a window: the list of screens, panes and hosts
 //! that the model gets.
+use super::files::holds_skills;
 use super::{Explorer, LastMove, Target};
 use crate::settings::SettingsField;
 use crate::workspace::{PaneKey, ScreenKey};
@@ -28,6 +29,8 @@ pub struct Scene {
     /// What the user has written down about their own tools: the name of each
     /// skill, and when to use it.
     pub skills: Vec<(String, String)>,
+    /// Where these are on this computer. None as long as it has not said so.
+    pub skills_folder: Option<String>,
     /// How the window looks, where a change builds on it.
     pub settings: Vec<(SettingsField, String)>,
     /// Where the user was before the last action went somewhere else.
@@ -100,6 +103,9 @@ pub enum Content {
     },
     /// A folder, and what the user can do with the files in it.
     Explorer(Explorer),
+    /// An explorer that the model had not been told of when it made a call. It
+    /// cannot know what its words mean there.
+    Unseen,
     Document {
         title: String,
     },
@@ -209,13 +215,23 @@ impl Scene {
     /// told of them, for a call that it has made since.
     pub fn with_explorers(mut self, known: &[(PaneKey, Explorer)]) -> Self {
         let panes = self.screens.iter_mut().flat_map(|screen| &mut screen.panes);
-        for pane in panes {
+        for pane in panes.filter(|pane| matches!(pane.content, Content::Explorer(_))) {
             let known = known.iter().find(|(key, _)| *key == pane.key);
-            if let (Content::Explorer(now), Some((_, known))) = (&mut pane.content, known) {
-                *now = known.clone();
-            }
+            pane.content = match known {
+                Some((_, known)) => Content::Explorer(known.clone()),
+                None => Content::Unseen,
+            };
         }
         self
+    }
+
+    /// Whether the skills that the assistant follows can change with one of
+    /// these entries on a host, or on this computer.
+    pub(super) fn teaches(&self, host: Option<&str>, touched: &[String]) -> bool {
+        let skills = self.skills_folder.as_deref().filter(|_| host.is_none());
+        // It can be any of them as long as nobody has said where they are.
+        let is_open = host.is_none() && skills.is_none() && !touched.is_empty();
+        is_open || touched.iter().any(|path| holds_skills(path, skills))
     }
 
     /// The list that the model gets.
@@ -380,6 +396,7 @@ impl Scene {
                 let folder = directory.rsplit('/').find(|part| !part.is_empty());
                 (Some("File Explorer"), folder.or(Some(directory)))
             }
+            Content::Unseen => (Some("File Explorer"), None),
             Content::Document { title } => (None, Some(title.as_str())),
         };
         let parts = what.into_iter().chain(title).chain([screen.name.as_str()]);
@@ -396,7 +413,7 @@ impl Scene {
             Some(Content::Terminal { title, .. }) => {
                 title.clone().unwrap_or_else(|| "the terminal".into())
             }
-            Some(Content::Explorer(_)) => "the file explorer".into(),
+            Some(Content::Explorer(_) | Content::Unseen) => "the file explorer".into(),
             Some(Content::Document { title }) => title.clone(),
             None => "a pane that is gone".into(),
         }
@@ -417,7 +434,7 @@ impl Scene {
         };
         let title = match &pane.content {
             Content::Agent { title, .. } => title.as_deref(),
-            Content::Terminal { .. } | Content::Explorer(_) | Content::Document { .. } => None,
+            _ => None,
         };
         let host = screen.host.as_deref().unwrap_or("this computer");
         let mut parts: Vec<_> = title
@@ -480,6 +497,7 @@ impl Content {
                 parts.extend(state.clone());
             }
             Self::Explorer(explorer) => parts.push(explorer.describe()),
+            Self::Unseen => parts.push("file explorer".into()),
             Self::Document { title } => parts.push(format!("document {}", quoted(title))),
         }
         parts.join(", ")

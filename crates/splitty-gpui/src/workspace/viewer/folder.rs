@@ -7,7 +7,7 @@ mod drag;
 pub(crate) use drag::EntryDrag;
 mod menu;
 mod moves;
-pub(in crate::workspace) use moves::{into_folder, says_moved, Ended};
+pub(in crate::workspace) use moves::{into_folder, Ended};
 mod names;
 mod out;
 mod reveal;

@@ -46,6 +46,12 @@ impl Library {
         skills.map(about).collect()
     }
 
+    /// Where they are on this computer, once the service has said so.
+    pub(super) fn skills_folder(&self) -> Option<String> {
+        let skills = self.skills.as_ref()?.as_ref().ok()?;
+        Some(skills.folder.clone()).filter(|folder| !folder.is_empty())
+    }
+
     pub(super) fn skills(&self) -> Option<&Result<Arc<Skills>, SharedString>> {
         self.skills.as_ref()
     }

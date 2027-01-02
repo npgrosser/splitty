@@ -28,6 +28,7 @@ fn terminal(title: &str, is_busy: bool) -> Content {
 fn explorer(chosen: &[&str]) -> Content {
     Content::Explorer(Explorer {
         directory: "/home/me/code/shop".into(),
+        home: Some("/home/me".into()),
         chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
         only_changed: false,
     })
@@ -79,6 +80,7 @@ fn scene() -> Scene {
             commands: vec!["htop".into(), "nvtop".into()],
         }],
         skills: vec![("mail".into(), "Read my mail".into())],
+        skills_folder: Some("/home/me/.config/splitty/assistant/skills".into()),
         settings: vec![(SettingsField::FontSize, "14".into())],
         back: None,
         last_move: None,
@@ -159,7 +161,18 @@ fn the_list_tells_what_is_chosen_in_an_explorer() {
     scene.screens[0].panes[1].content = explorer(&["new.md"]);
     let now = scene.clone();
     assert_ne!(now.explorers(), known);
-    assert_eq!(now.with_explorers(&known).explorers(), known);
+    assert_eq!(now.clone().with_explorers(&known).explorers(), known);
+    // One that it did not know of by then means nothing.
+    let unseen = now.with_explorers(&[]);
+    assert_eq!(unseen.screens[0].panes[1].content, Content::Unseen);
+    let ids = described(&scene);
+    for (name, arguments) in [
+        ("new_folder", json!({"pane": "p2", "path": "/w/new"})),
+        ("view", json!({"pane": "p2", "what": "a.md", "against": ""})),
+    ] {
+        let refused = act(name, &arguments, &unseen, &ids).unwrap_err();
+        assert!(refused.contains("has shown other things"), "{refused}");
+    }
     scene.screens[0].panes[1].content = terminal("zsh", false);
     assert_eq!(scene.clone().with_explorers(&known), scene);
 }
@@ -496,8 +509,12 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     scene.screens[0].panes[1].content = explorer(&[]);
 
     let does = |what: Files| {
-        let (pane, folder) = (pane.clone(), "/home/me/code/shop".into());
-        Ok(Action::Files { pane, folder, what })
+        Ok(Action::Files {
+            pane: pane.clone(),
+            folder: "/home/me/code/shop".into(),
+            home: Some("/home/me".into()),
+            what,
+        })
     };
     let those = |paths: &[&str], are_chosen| Those {
         paths: paths.iter().map(|path| (*path).to_owned()).collect(),
@@ -577,6 +594,17 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         panic!("{teaches:?}");
     };
     assert!(why.contains("skills"), "{why}");
+    let onto = json!({"pane": "p2", "path": "prefs", "name": "b"});
+    let onto = call("rename_file", onto).unwrap();
+    assert!(matches!(onto.gate(&scene, false), Gate::Judge(_)));
+    let mut elsewhere = scene.clone();
+    elsewhere.skills_folder = Some("/home/me/code/shop/prefs/assistant/skills".into());
+    assert_eq!(onto.gate(&elsewhere, false), teaches);
+    // It could be anywhere.
+    elsewhere.skills_folder = None;
+    assert_eq!(onto.gate(&elsewhere, false), teaches);
+    elsewhere.screens[0].host = Some("devbox".into());
+    assert!(matches!(onto.gate(&elsewhere, false), Gate::Judge(_)));
     let undo = Action::Run(Command::UndoMove);
     let mut moved = scene.clone();
     let last = |from: &str, to: &str| {
@@ -586,13 +614,13 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         };
         Some(LastMove {
             host: Some("devbox".into()),
+            home: None,
             steps: [step].into(),
         })
     };
     moved.last_move = last("/srv/a.md", "/srv/docs/a.md");
     let told = hears(undo.clone(), &moved);
-    let back =
-        "take the last move or new name back: \"/srv/docs/a.md\" becomes \"/srv/a.md\" again";
+    let back = "take the last move or new name back: from \"/srv/docs\" back to \"/srv\": \"a.md\"";
     assert_eq!(
         (&told["action"], &told["place"]),
         (&json!(back), &json!("on devbox"))

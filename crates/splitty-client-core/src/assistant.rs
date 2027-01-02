@@ -14,7 +14,7 @@ mod scene;
 mod words;
 
 pub use action::{Action, Beside, Place, Shot, Stroke, Target, View, Wish, NO_AGENT, NO_PROGRAM};
-pub use files::{became, Explorer, Files, LastMove, Those};
+pub use files::{became, Back, Explorer, Files, LastMove, Those};
 pub use gate::{
     answered, gives_a_task, question, Deed, Gate, CHANGED, PICTURED, RESTLESS, UNSEEN, UNSTEADY,
 };
