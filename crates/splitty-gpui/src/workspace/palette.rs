@@ -1,7 +1,9 @@
 //! The command palette: one centered panel over the window, opened by a
 //! shortcut. It filters the window's commands; choosing one runs it as its
 //! own control or shortcut would. Every command's keys are listed and
-//! changed on the Keyboard page of the settings.
+//! changed on the Keyboard page of the settings. The same panel lists what a
+//! pane can be compared with.
+use super::viewer::{Start, Starts};
 use super::*;
 use splitty_client_core::{external_links::WebUrl, pages};
 
@@ -11,10 +13,14 @@ pub(super) enum PaletteCommand {
     Run(KeyCommand),
     /// The address that was typed in place of a command.
     OpenPage(WebUrl),
+    /// Compare a pane with this.
+    Start(PaneKey, Start),
 }
 
 pub(super) struct PaletteEntry {
     pub(super) label: String,
+    /// A line below the label.
+    pub(super) detail: Option<String>,
     pub(super) shortcut: Option<String>,
     pub(super) command: PaletteCommand,
 }
@@ -49,21 +55,23 @@ pub(super) fn palette_entries(keymap: &keymap::Keymap) -> Vec<PaletteEntry> {
         .filter(|command| listed(*command))
         .map(|command| PaletteEntry {
             label: command.title(),
+            detail: None,
             shortcut: keymap.label(command),
             command: PaletteCommand::Run(command),
         })
         .collect()
 }
 
-/// The entries whose label contains every word of the query.
+/// The entries whose label and detail contain every word of the query.
 pub(super) fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<PaletteEntry> {
     let query = query.to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
     entries
         .into_iter()
         .filter(|entry| {
-            let label = entry.label.to_lowercase();
-            words.iter().all(|word| label.contains(word))
+            let detail = entry.detail.as_deref().unwrap_or_default();
+            let text = format!("{}\n{detail}", entry.label).to_lowercase();
+            words.iter().all(|word| text.contains(word))
         })
         .collect()
 }
@@ -84,13 +92,34 @@ fn typed_address(query: &str) -> Option<WebUrl> {
     (is_named && is_whole).then(|| pages::entered(query, &WebUrl::parse("http://localhost")?))?
 }
 
-pub(super) enum Palette {
-    Commands {
-        input: Entity<InputState>,
-        selected: usize,
-        scroll: ScrollHandle,
-        _changes: Subscription,
-    },
+pub(super) struct Palette {
+    list: PaletteList,
+    input: Entity<InputState>,
+    selected: usize,
+    scroll: ScrollHandle,
+    _changes: Subscription,
+}
+
+pub(super) enum PaletteList {
+    Commands,
+    Starts(Starts),
+}
+
+impl PaletteList {
+    fn asks_for(&self) -> &'static str {
+        match self {
+            Self::Commands => "Type a command or a web address…",
+            Self::Starts(_) => "Type the name of a branch or a folder…",
+        }
+    }
+
+    /// What it says without a match.
+    fn says(&self) -> &'static str {
+        match self {
+            Self::Commands => "No matching command",
+            Self::Starts(starts) => starts.says(),
+        }
+    }
 }
 
 const PANEL_WIDTH: f32 = 440.;
@@ -106,10 +135,23 @@ impl Workspace {
     }
 
     pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.palette, Some(Palette::Commands { .. })) {
+        if matches!(self.palette_list(), Some(PaletteList::Commands)) {
             self.close_palette(window, cx);
             return;
         }
+        self.open_palette(PaletteList::Commands, window, cx);
+    }
+
+    pub(super) fn palette_list(&mut self) -> Option<&mut PaletteList> {
+        self.palette.as_mut().map(|palette| &mut palette.list)
+    }
+
+    pub(super) fn open_palette(
+        &mut self,
+        list: PaletteList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.palette_admitted(cx) {
             return;
         }
@@ -117,18 +159,18 @@ impl Workspace {
         self.profile_picker = None;
         self.tab_context_menu = None;
         self.terminal_menu = None;
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Type a command or a web address…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(list.asks_for()));
         let changes = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(Palette::Commands { selected, .. }) = &mut this.palette {
-                    *selected = 0;
+                if let Some(palette) = &mut this.palette {
+                    palette.selected = 0;
                     cx.notify();
                 }
             }
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.palette = Some(Palette::Commands {
+        self.palette = Some(Palette {
+            list,
             input,
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -145,14 +187,18 @@ impl Workspace {
     }
 
     pub(super) fn palette_matches(&self, cx: &App) -> Vec<PaletteEntry> {
-        let Some(Palette::Commands { input, .. }) = &self.palette else {
+        let Some(palette) = &self.palette else {
             return Vec::new();
         };
-        let query = input.read(cx).value();
+        let query = palette.input.read(cx).value();
+        if let PaletteList::Starts(starts) = &palette.list {
+            return filter_entries(starts.entries(), &query);
+        }
         let page = typed_address(&query).filter(pages::opens_in_pane);
         let page = page.filter(|_| self.palette_opener().is_some());
         let page = page.map(|address| PaletteEntry {
             label: format!("Open {} in a Pane", super::hosts::display(address.as_str())),
+            detail: None,
             shortcut: None,
             command: PaletteCommand::OpenPage(address),
         });
@@ -161,12 +207,12 @@ impl Workspace {
             PaletteCommand::Run(command) => {
                 !crate::keys::is_off(command, cx) && screenshot::lacks(command).is_none()
             }
-            PaletteCommand::OpenPage(_) => true,
+            _ => true,
         });
         if crate::device::remote_only(cx) {
             commands.retain(|entry| match entry.command {
                 PaletteCommand::Run(command) => !needs_windows(command),
-                PaletteCommand::OpenPage(_) => true,
+                _ => true,
             });
         }
         let commands = filter_entries(commands, &query);
@@ -192,7 +238,7 @@ impl Workspace {
             self.close_palette(window, cx);
             return;
         }
-        let Some(Palette::Commands {
+        let Some(Palette {
             selected, scroll, ..
         }) = &mut self.palette
         else {
@@ -234,6 +280,7 @@ impl Workspace {
                     self.open_page_in_use(&pane, address, cx);
                 }
             }
+            PaletteCommand::Start(pane, start) => self.start_at(&pane, start, cx),
         }
     }
 
@@ -249,85 +296,82 @@ impl Workspace {
             .max_w(relative(0.9))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let panel = match palette {
-            Palette::Commands {
-                input,
-                selected,
-                scroll,
-                ..
-            } => {
-                let matches = self.palette_matches(cx);
-                let active = (*selected).min(matches.len().saturating_sub(1));
-                let mut list = div()
-                    .id("palette-list")
-                    .flex()
-                    .flex_col()
-                    .max_h(chrome_rems(LIST_HEIGHT))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll);
-                if matches.is_empty() {
-                    list =
-                        list.child(menu_style::disabled_item(colors).child("No matching command"));
-                }
-                for (index, entry) in matches.into_iter().enumerate() {
-                    list = list.child(
-                        menu_style::item(colors, index == active, false)
-                            .id(("palette-row", index))
-                            .child(menu_style::label(
-                                colors,
-                                entry.label,
-                                None,
-                                index == active,
-                            ))
-                            .when_some(entry.shortcut, |row, text| {
-                                row.child(menu_style::meta().child(menu_style::shortcut(
-                                    colors,
-                                    text,
-                                    index == active,
-                                )))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run_palette_row(index, window, cx)
-                            })),
-                    );
-                }
-                let modern = colors.is_translucent() || colors.card_border.is_some();
-                let search = if modern {
-                    div()
-                        .mx(chrome_rems(2.))
-                        .mb(chrome_rems(5.))
-                        .h(chrome_rems(34.))
-                        .px(chrome_rems(8.))
-                        .flex()
-                        .items_center()
-                        .gap(chrome_rems(8.))
-                        .border_b_1()
-                        .border_color(colors.subtle_border_rgba())
-                        .line_height(relative(1.3))
-                        .child(
-                            Icon::new(IconName::Search)
-                                .size(chrome_rems(13.))
-                                .text_color(rgb(colors.muted)),
-                        )
-                        .child(div().flex_1().min_w_0().child(Input::new(input)))
-                } else {
-                    div()
-                        .mx(chrome_rems(4.))
-                        .mt(chrome_rems(2.))
-                        .mb(chrome_rems(4.))
-                        .h(chrome_rems(28.))
-                        .px(chrome_rems(8.))
-                        .flex()
-                        .items_center()
-                        .edged(colors, Relief::Sunken)
-                        .rounded(chrome_rems(colors.corner(5.)))
-                        .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
-                        .line_height(relative(1.3))
-                        .child(div().flex_1().min_w_0().child(Input::new(input)))
-                };
-                panel.child(search).child(list)
-            }
+        let Palette {
+            list: of,
+            input,
+            selected,
+            scroll,
+            ..
+        } = palette;
+        let matches = self.palette_matches(cx);
+        let active = (*selected).min(matches.len().saturating_sub(1));
+        let mut list = div()
+            .id("palette-list")
+            .flex()
+            .flex_col()
+            .max_h(chrome_rems(LIST_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(scroll);
+        if matches.is_empty() {
+            list = list.child(menu_style::disabled_item(colors).child(of.says()));
+        }
+        for (index, entry) in matches.into_iter().enumerate() {
+            list = list.child(
+                menu_style::item(colors, index == active, false)
+                    .id(("palette-row", index))
+                    .child(menu_style::label(
+                        colors,
+                        entry.label,
+                        entry.detail.map(Into::into),
+                        index == active,
+                    ))
+                    .when_some(entry.shortcut, |row, text| {
+                        row.child(menu_style::meta().child(menu_style::shortcut(
+                            colors,
+                            text,
+                            index == active,
+                        )))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_palette_row(index, window, cx)
+                    })),
+            );
+        }
+        let modern = colors.is_translucent() || colors.card_border.is_some();
+        let search = if modern {
+            div()
+                .mx(chrome_rems(2.))
+                .mb(chrome_rems(5.))
+                .h(chrome_rems(34.))
+                .px(chrome_rems(8.))
+                .flex()
+                .items_center()
+                .gap(chrome_rems(8.))
+                .border_b_1()
+                .border_color(colors.subtle_border_rgba())
+                .line_height(relative(1.3))
+                .child(
+                    Icon::new(IconName::Search)
+                        .size(chrome_rems(13.))
+                        .text_color(rgb(colors.muted)),
+                )
+                .child(div().flex_1().min_w_0().child(Input::new(input)))
+        } else {
+            div()
+                .mx(chrome_rems(4.))
+                .mt(chrome_rems(2.))
+                .mb(chrome_rems(4.))
+                .h(chrome_rems(28.))
+                .px(chrome_rems(8.))
+                .flex()
+                .items_center()
+                .edged(colors, Relief::Sunken)
+                .rounded(chrome_rems(colors.corner(5.)))
+                .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
+                .line_height(relative(1.3))
+                .child(div().flex_1().min_w_0().child(Input::new(input)))
         };
+        let panel = panel.child(search).child(list);
         let backdrop = if colors.is_translucent() {
             rgba(0x0000005c)
         } else {

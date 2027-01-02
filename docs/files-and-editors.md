@@ -212,8 +212,10 @@ Open a unified diff or a Git patch like any other file with `splitty open fix.di
 `splitty open fix.patch`. Use `splitty review fix.patch` to wait for a verdict.
 The paths in the patch are labels. Splitty never applies the patch or reads the files it names.
 
-In a Git working tree choose **Review Changes** in the terminal menu or the command palette, or run
-one of these commands.
+In a Git working tree choose **Review Changes** in the terminal menu or the command palette. On a
+branch it shows everything since the branch left the main one: its commits, what is not committed,
+and new files. On the main branch itself it shows everything since the last commit. The same and
+other comparisons open with these commands.
 
 | Command | Comparison |
 | --- | --- |
@@ -222,6 +224,16 @@ one of these commands.
 | `splitty diff` | Unstaged changes |
 | `splitty diff --staged` | Staged changes against HEAD |
 | `splitty diff HEAD~1` | Working tree against a commit |
+
+The bar of the review of a branch names the branch and what it is compared with, such as **since
+main**. Click that to compare with another branch, to see only what is not committed, or to open the
+review of another worktree of the repository in a tab of its own. Your comments stay. Above the list of
+files stands how many commits the branch has and how far the other one has gone on. Those later
+changes are not in the review. When your local `main` has everything already, the review says so
+and offers `origin/main`.
+
+Tick off a file once you have seen it. The tick goes when the changes of that file change, so after
+the agent's next round you see where to look again. Ticks belong to the window and go with the tab.
 
 Add `--split` to place the viewer beside the terminal. **Refresh** reads Git again.
 With `--branch` new files come with their content, otherwise only with their names. A

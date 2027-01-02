@@ -4,6 +4,8 @@
 //! trusted HTML document, which runs apart from the window ([`running`]), and a
 //! link is followed only by a click of the user ([`links`]).
 mod changes;
+mod checkout;
+pub(super) use checkout::{Start, Starts};
 mod diff;
 mod edit;
 pub(super) mod find;
@@ -70,6 +72,7 @@ pub(super) struct ViewerPane {
     version: Option<String>,
     shown: Option<Shown>,
     diff: Option<diff::View>,
+    seen: diff::Seen,
     changes: changes::FileChanges,
     /// The user prefers to see what has changed, where something has.
     show_changes: bool,
@@ -176,6 +179,7 @@ impl ViewerPane {
             version: None,
             shown: None,
             diff: None,
+            seen: Default::default(),
             changes: Default::default(),
             show_changes: false,
             assets: Default::default(),
@@ -1288,7 +1292,7 @@ impl Workspace {
         let entry = self.viewers.get(&key);
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
         let file = matches!(source, Some(ViewerSource::File { .. }));
-        let comparison = source.as_ref().is_some_and(|s| !file && s.is_diff());
+        let comparison = source.as_ref().and_then(ViewerSource::comparison).cloned();
         let name = source
             .map(|source| describe(&source, in_view).name)
             .unwrap_or_default();
@@ -1319,9 +1323,12 @@ impl Workspace {
             .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
             .text_size(chrome_rems(11.))
             .text_color(rgb(colors.muted))
-            .child(self.path_label(&key, name, file, cx));
+            .child(match &comparison {
+                Some(comparison) => self.comparison_label(&key, comparison, &name, cx),
+                None => self.path_label(&key, name, file, cx),
+            });
         header = header
-            .when(comparison, |bar| {
+            .when(comparison.is_some(), |bar| {
                 let key = key.clone();
                 bar.child(
                     Button::new(SharedString::from(format!("refresh-{key}")))
@@ -1423,6 +1430,12 @@ impl Workspace {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.viewer_read_again(&again, cx)
                                 })),
+                        )
+                        .children(
+                            comparison
+                                .as_ref()
+                                .and_then(|it| self.instead_of_branch(&key, it, cx))
+                                .map(|instead| instead.m(chrome_rems(14.))),
                         )
                         .into_any_element()
                 }

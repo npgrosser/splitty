@@ -1,7 +1,20 @@
 //! A file at a time, with the same source coordinates in both presentations.
 //! The source view still owns Find and character selection.
+use super::notes::NOTES_WIDTH;
 use super::*;
-use splitty_client_core::workspace::diff::{File as PatchFile, Numbers, Patch, Side};
+use gpui_kit::component::{checkbox::Checkbox, tooltip::Tooltip};
+use splitty_client_core::workspace::diff::{File as PatchFile, Heading, Numbers, Patch, Side};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+/// The changes that the user has ticked off, by their digests.
+pub(super) type Seen = HashSet<u64>;
+
+/// From this width of a pane on, the files are beside the patch.
+const BESIDE: f32 = 680.;
+const FILES_WIDTH: f32 = 250.;
+const FILE_ROW: f32 = 24.;
+/// So many files show above the patch at once.
+const FILES_ABOVE: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
@@ -42,8 +55,35 @@ fn rows(file: &PatchFile, split: bool) -> Vec<Row> {
     rows
 }
 
+/// What the changes of a file are, wherever in it they are and whatever commit
+/// they begin with. None for one whose changes are not in the patch.
+fn digest(file: &PatchFile, lines: &[&str]) -> Option<u64> {
+    let lines = lines.get(file.first..file.first + file.rows.len())?;
+    if file.left_out
+        || lines
+            .first()
+            .is_some_and(|line| line.starts_with("Untracked: "))
+    {
+        return None;
+    }
+    // Of a picture there is only the ID of its content.
+    let has_lines = lines.iter().any(|line| line.starts_with("@@"));
+    let mut hash = DefaultHasher::new();
+    for line in lines {
+        match line {
+            line if line.starts_with("@@") => "@@".hash(&mut hash),
+            line if has_lines && line.starts_with("index ") => {}
+            line => line.hash(&mut hash),
+        }
+    }
+    Some(hash.finish())
+}
+
 pub(super) struct View {
     pub(super) patch: Arc<Patch>,
+    /// What a comparison says about itself.
+    pub(super) heading: Heading,
+    digests: Arc<Vec<Option<u64>>>,
     pub(super) side: Side,
     file: usize,
     pub(super) split: bool,
@@ -57,11 +97,15 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn parse(text: &str, previous: Option<&Self>) -> Option<Self> {
-        let patch = if text.is_empty() {
+        let (heading, is_all) = Heading::read(text);
+        let patch = if is_all {
             Patch::default()
         } else {
             Patch::parse(text)?
         };
+        let lines: Vec<_> = text.lines().collect();
+        let files = patch.files.iter();
+        let digests = files.map(|file| digest(file, &lines)).collect();
         let split = previous.is_some_and(|p| p.split);
         let name = previous
             .and_then(|p| p.patch.files.get(p.file))
@@ -79,19 +123,23 @@ impl View {
         // Use the same width for both sides, including rows with an empty
         // cell. The list can then scroll long lines horizontally.
         let mut columns = vec![0; patch.files.len()];
-        for (index, line) in text.lines().enumerate() {
+        for (index, line) in lines.iter().enumerate() {
             if let Some(at) = patch.file_at(index) {
                 let width = line.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum();
                 columns[at] = columns[at].max(width);
             }
         }
         Some(Self {
+            heading,
+            digests: Arc::new(digests),
             columns,
             file,
             split,
             visible: Arc::new(visible),
             side: Side::New,
-            listing: patch.files.len() > 1 && previous.is_none_or(|p| p.listing),
+            // A single file has no list that anybody could have closed.
+            listing: patch.files.len() > 1
+                && previous.is_none_or(|p| p.listing || p.patch.files.len() < 2),
             left_out: Vec::new(),
             patch: Arc::new(patch),
             scroll: previous
@@ -134,6 +182,12 @@ impl View {
             self.split = split;
             self.select(self.file);
         }
+    }
+
+    /// The files whose changes are among those that the user has seen.
+    pub(super) fn seen<'a>(&'a self, seen: &'a Seen) -> impl Iterator<Item = usize> + 'a {
+        let digests = self.digests.iter().enumerate();
+        digests.filter_map(|(at, digest)| seen.contains(digest.as_ref()?).then_some(at))
     }
 
     /// The added and the removed lines.
@@ -232,167 +286,8 @@ impl Workspace {
         changes: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(file) = view.patch.files.get(view.file) else {
-            return div()
-                .p_4()
-                .text_color(cx.theme().muted_foreground)
-                .child("No changes to show")
-                .into_any_element();
-        };
-        let count = view.patch.files.len();
-        let files = key.clone();
-        let mode = key.clone();
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new(SharedString::from(format!("diff-files-{key}")))
-                    .xsmall()
-                    .ghost()
-                    .label(if count == 1 {
-                        "1 file".into()
-                    } else {
-                        format!("{count} files")
-                    })
-                    .disabled(count < 2)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(view) =
-                            this.viewers.get_mut(&files).and_then(|e| e.diff.as_mut())
-                        {
-                            view.listing = !view.listing;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(file.name().to_owned()),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().success)
-                    .child(format!("+{}", file.added)),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().danger)
-                    .child(format!("−{}", file.removed)),
-            )
-            .child(
-                Button::new(SharedString::from(format!("diff-layout-{key}")))
-                    .xsmall()
-                    .ghost()
-                    .debug_selector(|| "diff-layout".into())
-                    .label(if view.split {
-                        "Unified"
-                    } else {
-                        "Side by side"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(entry) = this.viewers.get_mut(&mode) {
-                            if let Some(view) = entry.diff.as_mut() {
-                                view.split = !view.split;
-                                view.select(view.file);
-                                if let Some((first, _)) = entry.lines {
-                                    view.reveal(first);
-                                }
-                                cx.notify();
-                            }
-                        }
-                    })),
-            );
-        let mut stack = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .min_h_0()
-            .text_size(chrome_rems(SOURCE_TEXT))
-            .text_color(cx.theme().foreground)
-            .when(!changes, |stack| stack.child(header));
-        if view.listing {
-            let owner = cx.entity().downgrade();
-            let pane = key.clone();
-            let patch = view.patch.clone();
-            let active = view.file;
-            let list = uniform_list(
-                SharedString::from(format!("diff-paths-{key}")),
-                count,
-                move |range, _, cx| {
-                    let Some(owner) = owner.upgrade() else {
-                        return vec![];
-                    };
-                    owner.update(cx, |_, cx| {
-                        range
-                            .map(|at| {
-                                let f = &patch.files[at];
-                                let key = pane.clone();
-                                let name = if f.old != f.new
-                                    && f.old != "/dev/null"
-                                    && f.new != "/dev/null"
-                                {
-                                    format!("{} → {}", f.old, f.new)
-                                } else {
-                                    f.name().to_owned()
-                                };
-                                div()
-                                    .h(chrome_rems(24.))
-                                    .flex()
-                                    .items_center()
-                                    .px_2()
-                                    .gap_2()
-                                    .when(active == at, |row| {
-                                        row.bg(cx.theme().primary.opacity(0.13))
-                                    })
-                                    .child(
-                                        div().flex_1().min_w_0().overflow_hidden().child(
-                                            Button::new(SharedString::from(format!(
-                                                "file-{key}-{}",
-                                                f.first
-                                            )))
-                                            .xsmall()
-                                            .ghost()
-                                            .label(name.clone())
-                                            .tooltip(name)
-                                            .debug_selector(move || format!("diff-file-{at}"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(entry) = this.viewers.get_mut(&key) {
-                                                    if let Some(view) = entry.diff.as_mut() {
-                                                        view.select(at);
-                                                        entry.lines = None;
-                                                        cx.notify();
-                                                    }
-                                                }
-                                            })),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(cx.theme().success)
-                                            .child(format!("+{}", f.added)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(cx.theme().danger)
-                                            .child(format!("−{}", f.removed)),
-                                    )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                },
-            )
-            .h(chrome_rems(24. * count.min(5) as f32))
-            .w_full();
-            stack = stack.child(list);
+        if view.patch.files.is_empty() {
+            return self.render_unchanged(key, &view.heading, cx);
         }
         let family = crate::terminal::terminal_family(cx);
         let owner = cx.entity().downgrade();
@@ -548,14 +443,332 @@ impl Workspace {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&view.scroll)
         .size_full();
-        stack
+        let patch = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(!changes, |patch| {
+                patch.child(self.diff_file_line(key, entry, view, cx))
+            })
             .child(div().flex_1().min_h_0().child(autoscroll::surface(
                 SharedString::from(format!("diff-scroll-{key}")),
                 &view.scroll,
                 list,
-            )))
-            .into_any_element()
+            )));
+        let notes = if entry.notes_open { NOTES_WIDTH } else { 0. };
+        let beside = view.listing && self.width_of(key) - notes >= BESIDE;
+        let stack = div()
+            .size_full()
+            .flex()
+            .min_w_0()
+            .min_h_0()
+            .text_size(chrome_rems(SOURCE_TEXT))
+            .text_color(cx.theme().foreground)
+            .when(!beside, |stack| stack.flex_col());
+        let files = (!changes).then(|| self.diff_files(key, entry, view, beside, cx));
+        stack.children(files).child(patch).into_any_element()
     }
+
+    /// The width of a pane, whatever the zoom of the window.
+    fn width_of(&self, key: &PaneKey) -> f32 {
+        let model = self.selected_model();
+        let slot = model.and_then(|model| model.slot_for(key.pane_id()));
+        let slot = slot.and_then(|slot| self.current_layout_key(slot));
+        let bounds = slot.and_then(|slot| self.slot_bounds.get(&slot));
+        let scale = self.appearance.zoom.window_scale();
+        bounds.map_or(600., |bounds| f32::from(bounds.size.width) / scale)
+    }
+
+    /// The file in view: its name, its changes and whether the user has seen
+    /// them.
+    fn diff_file_line(
+        &self,
+        key: &PaneKey,
+        entry: &ViewerPane,
+        view: &View,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let file = &view.patch.files[view.file];
+        let theme = cx.theme();
+        let (added, removed) = (theme.success, theme.danger);
+        let line = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border);
+        let layout = key.clone();
+        line.child(div().flex_1().min_w_0().truncate().child(whole_name(file)))
+            .children(line_counts(file.added, file.removed, added, removed))
+            .children(
+                self.tick(key, entry, view, view.file, cx)
+                    .map(|tick| tick.label("Seen")),
+            )
+            .child(
+                Button::new(SharedString::from(format!("diff-layout-{key}")))
+                    .xsmall()
+                    .ghost()
+                    .debug_selector(|| "diff-layout".into())
+                    .label(if view.split {
+                        "Unified"
+                    } else {
+                        "Side by side"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(entry) = this.viewers.get_mut(&layout) {
+                            if let Some(view) = entry.diff.as_mut() {
+                                view.split = !view.split;
+                                view.select(view.file);
+                                if let Some((first, _)) = entry.lines {
+                                    view.reveal(first);
+                                }
+                                cx.notify();
+                            }
+                        }
+                    })),
+            )
+    }
+
+    /// Ticks a file off as seen, or takes that back.
+    fn tick(
+        &self,
+        key: &PaneKey,
+        entry: &ViewerPane,
+        view: &View,
+        file: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Checkbox> {
+        let digest = view.digests[file]?;
+        let key = key.clone();
+        Some(
+            Checkbox::new(SharedString::from(format!("diff-seen-{key}-{file}")))
+                .xsmall()
+                .checked(entry.seen.contains(&digest))
+                .accessibility_label("Seen")
+                .on_click(cx.listener(move |this, seen: &bool, _, cx| {
+                    if let Some(entry) = this.viewers.get_mut(&key) {
+                        match seen {
+                            true => entry.seen.insert(digest),
+                            false => entry.seen.remove(&digest),
+                        };
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+
+    /// How much has changed, and the list of the files.
+    fn diff_files(
+        &self,
+        key: &PaneKey,
+        entry: &ViewerPane,
+        view: &View,
+        beside: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let count = view.patch.files.len();
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let (added, removed) = view.counts();
+        let seen = view.seen(&entry.seen).count();
+        let mut facts = super::checkout::facts(&view.heading);
+        if seen > 0 {
+            facts.push(format!("{seen} seen"));
+        }
+        let files = key.clone();
+        let summary = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Button::new(SharedString::from(format!("diff-files-{key}")))
+                    .debug_selector(|| "diff-files".into())
+                    .xsmall()
+                    .ghost()
+                    .label(if count == 1 {
+                        "1 file".into()
+                    } else {
+                        format!("{count} files")
+                    })
+                    .disabled(count < 2)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let entry = this.viewers.get_mut(&files);
+                        if let Some(view) = entry.and_then(|entry| entry.diff.as_mut()) {
+                            view.listing = !view.listing;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .children(line_counts(added, removed, theme.success, theme.danger))
+            .children((!facts.is_empty()).then(|| {
+                div()
+                    .debug_selector(|| "diff-facts".into())
+                    .text_color(muted)
+                    .child(facts.join(" · "))
+            }));
+        let stack = div().flex().flex_col().flex_none().child(summary);
+        if !view.listing {
+            return stack;
+        }
+        let list = self.diff_file_list(key, view, cx);
+        match beside {
+            true => stack
+                .w(chrome_rems(FILES_WIDTH))
+                .h_full()
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(div().flex_1().min_h_0().child(list.size_full())),
+            false => {
+                let height = FILE_ROW * count.min(FILES_ABOVE) as f32;
+                stack
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(list.h(chrome_rems(height)).w_full())
+            }
+        }
+    }
+
+    fn diff_file_list(&self, key: &PaneKey, view: &View, cx: &mut Context<Self>) -> UniformList {
+        let owner = cx.entity().downgrade();
+        let pane = key.clone();
+        uniform_list(
+            SharedString::from(format!("diff-paths-{key}")),
+            view.patch.files.len(),
+            move |range, _, cx| {
+                let Some(owner) = owner.upgrade() else {
+                    return vec![];
+                };
+                owner.update(cx, |this, cx| {
+                    let Some(entry) = this.viewers.get(&pane) else {
+                        return vec![];
+                    };
+                    let Some(view) = &entry.diff else {
+                        return vec![];
+                    };
+                    let range = range.start..range.end.min(view.patch.files.len());
+                    range
+                        .map(|at| this.diff_file_row(&pane, entry, view, at, cx))
+                        .collect()
+                })
+            },
+        )
+    }
+
+    fn diff_file_row(
+        &self,
+        key: &PaneKey,
+        entry: &ViewerPane,
+        view: &View,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let file = &view.patch.files[at];
+        let is_seen = view.digests[at].is_some_and(|digest| entry.seen.contains(&digest));
+        let tick = self.tick(key, entry, view, at, cx);
+        let theme = cx.theme();
+        let (folder, name) = match file.name().trim_end_matches('/').rsplit_once('/') {
+            Some((folder, name)) => (Some(folder.to_owned()), name.to_owned()),
+            None => (None, file.name().to_owned()),
+        };
+        let pane = key.clone();
+        div()
+            .h(chrome_rems(FILE_ROW))
+            .w_full()
+            .flex()
+            .items_center()
+            .px_2()
+            .gap_1()
+            .when(view.file == at, |row| row.bg(theme.primary.opacity(0.13)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(chrome_rems(16.))
+                    .debug_selector(move || format!("diff-seen-{at}"))
+                    .children(tick),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("file-{key}-{}", file.first)))
+                    .debug_selector(move || format!("diff-file-{at}"))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(is_seen, |row| row.opacity(0.55))
+                    .child(div().flex_none().max_w_full().truncate().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .children(folder),
+                    )
+                    .children(line_counts(
+                        file.added,
+                        file.removed,
+                        theme.success,
+                        theme.danger,
+                    ))
+                    .when(file.left_out, |row| {
+                        row.child(div().text_color(theme.warning).child("not shown"))
+                    })
+                    .tooltip({
+                        let name = whole_name(file);
+                        move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(entry) = this.viewers.get_mut(&pane) {
+                            if let Some(view) = entry.diff.as_mut() {
+                                view.select(at);
+                                entry.lines = None;
+                                cx.notify();
+                            }
+                        }
+                    })),
+            )
+    }
+}
+
+/// The name of a file, and the one that it had before.
+fn whole_name(file: &PatchFile) -> String {
+    let is_moved = file.old != file.new && file.old != "/dev/null" && file.new != "/dev/null";
+    match is_moved {
+        true => format!("{} → {}", file.old, file.new),
+        false => file.name().to_owned(),
+    }
+}
+
+/// The numbers of added and removed lines, each if there are any.
+pub(in crate::workspace) fn line_counts(
+    added: usize,
+    removed: usize,
+    success: Hsla,
+    danger: Hsla,
+) -> impl Iterator<Item = Div> {
+    [("+", added, success), ("−", removed, danger)]
+        .into_iter()
+        .filter(|(_, count, _)| *count > 0)
+        .map(|(sign, count, color)| {
+            div()
+                .flex_none()
+                .text_color(color)
+                .child(format!("{sign}{count}"))
+        })
 }
 
 #[cfg(test)]
@@ -580,6 +793,23 @@ mod tests {
                 Row::Pair(None, Some(8))
             ]
         );
+    }
+
+    /// viewer-panes, Ticking Off Files: what has no lines in the patch.
+    #[test]
+    fn a_picture_is_known_by_its_content_and_a_mere_name_by_nothing() {
+        let digests = |patch: &str| View::parse(patch, None).unwrap().digests.to_vec();
+        let picture = |id: u32| {
+            digests(&format!(
+                "diff --git a/p.png b/p.png\nindex 1..{id} 100644\n\
+                 Binary files a/p.png and b/p.png differ\n"
+            ))
+        };
+        assert!(picture(2)[0].is_some());
+        assert_eq!(picture(2), picture(2));
+        assert_ne!(picture(2), picture(3));
+        let names = "Untracked: new\nUntracked: large\nNot shown: this file cannot be read\n";
+        assert_eq!(digests(names), [None, None]);
     }
 
     #[cfg(feature = "ui-test-support")]

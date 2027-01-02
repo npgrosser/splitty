@@ -90,6 +90,7 @@ pub(super) struct SourceRuntime {
     files: files::FileTransfers,
     viewers: viewers::Viewers,
     folder_requests: folder_requests::FolderRequests,
+    checkouts: checkouts::Checkouts,
     editors: editors::EditorRequests,
     /// Template extractions under way: the request's wire ID with the
     /// connection that keeps templates and the window's request.
@@ -133,6 +134,7 @@ impl SourceRuntime {
             files: files::FileTransfers::default(),
             viewers: viewers::Viewers::default(),
             folder_requests: folder_requests::FolderRequests::default(),
+            checkouts: checkouts::Checkouts::default(),
             editors: editors::EditorRequests::default(),
             extractions: HashMap::new(),
             assessments: HashMap::new(),
@@ -543,6 +545,10 @@ impl SourceRuntime {
                 }
                 return Ok(out);
             }
+            CommandKind::AskCheckout(question) => {
+                self.checkouts.ask(&self.client, question.clone());
+                return Ok(out);
+            }
             CommandKind::AnchorViewer { pane } => {
                 let result = if self.viewer_known(window, pane) {
                     self.viewers.ask_anchors(&self.client, pane)
@@ -724,6 +730,7 @@ impl SourceRuntime {
                 .retain(|id, _| window.has_window(*id));
         }
         let mut close_window = false;
+        let compares_branches = window.compares_branches(self.id());
         let mut model = Some(
             window
                 .source_mut(self.id())
@@ -1405,6 +1412,7 @@ impl SourceRuntime {
                 screen,
                 pane,
                 directory,
+                base,
             } => {
                 if model.shown_screen_id() != Some(screen.as_str())
                     || model.screen_for(&pane) != Some(screen.as_str())
@@ -1413,7 +1421,32 @@ impl SourceRuntime {
                         "The terminal is no longer on the shown Screen",
                     ))
                 } else {
-                    let result = self.client.open_diff(&screen, &pane, &directory);
+                    let comparison = mux::diff::Comparison {
+                        directory,
+                        base: base.filter(|_| compares_branches),
+                        branch: compares_branches,
+                        ..Default::default()
+                    };
+                    let result = self.client.open_diff(&screen, &pane, &comparison);
+                    if result.is_ok() {
+                        model.mark_screen_dirty(&screen);
+                    }
+                    result
+                }
+            }
+            CommandKind::SetComparison { screen, pane, base } => {
+                if model.screen_for(&pane) != Some(screen.as_str()) {
+                    Err(crate::connection::invalid(
+                        "The comparison is no longer on its Screen",
+                    ))
+                } else {
+                    let op = mux::ScreenOp::SetComparison {
+                        pane_id: pane.into(),
+                        staged: false,
+                        base,
+                        branch: true,
+                    };
+                    let result = self.client.submit_screen_op(&screen, &op);
                     if result.is_ok() {
                         model.mark_screen_dirty(&screen);
                     }
@@ -1474,6 +1507,7 @@ impl SourceRuntime {
             | CommandKind::ReadChanges { .. }
             | CommandKind::WriteViewer(_)
             | CommandKind::AskFolder(_)
+            | CommandKind::AskCheckout(_)
             | CommandKind::AnchorViewer { .. }
             | CommandKind::ReviewViewer { .. }
             | CommandKind::TakeOverSize { .. }
@@ -1523,6 +1557,7 @@ impl SourceRuntime {
         self.viewers
             .event(&self.client, source, &event, &mut out.updates);
         self.folder_requests.event(&self.client, &event);
+        self.checkouts.event(&self.client, &event);
         if let Some(model) = &mut model {
             model.note_marks();
             for update in &out.updates {
@@ -4584,6 +4619,7 @@ mod tests {
                             screen: screen.clone(),
                             pane: terminal.clone(),
                             directory: "/w".into(),
+                            base: None,
                         },
                     ),
                 )
@@ -4614,6 +4650,49 @@ mod tests {
                 })
                 .await;
         }
+        // The service in between did not know comparisons of a branch. Once it
+        // does, they are what is opened.
+        let compared = |shown: &ShownWindow| -> Vec<(String, mux::diff::Comparison)> {
+            let model = shown.window.source(id).unwrap();
+            let panes = model.snapshot().unwrap().panes.values();
+            let compared = panes.filter_map(|pane| {
+                let comparison = pane.viewer.as_ref()?.source.comparison()?;
+                Some((pane.id.to_string(), comparison.clone()))
+            });
+            compared.collect()
+        };
+        assert!(!compared(&shown)[0].1.branch);
+        let local = shown.window.local_source().source_token().source_id();
+        let known = vec![capability::BRANCH_CHANGES.to_owned()];
+        let mut model = shown.window.source_mut(local).unwrap();
+        model.set_capabilities(known);
+        drop(model);
+        diff(&mut shown);
+        let of_branch = |shown: &ShownWindow| {
+            let compared = compared(shown).into_iter();
+            compared.filter(|(_, it)| it.branch).collect::<Vec<_>>()
+        };
+        shown
+            .pump("the branch", |shown| !of_branch(shown).is_empty())
+            .await;
+        let (pane, whole) = of_branch(&shown).remove(0);
+        assert_eq!(whole.base, None);
+        let kind = CommandKind::SetComparison {
+            screen: screen.clone(),
+            pane: pane.clone(),
+            base: Some("develop".into()),
+        };
+        let effects = shown
+            .source
+            .command(&mut shown.window, Command::new(token, kind));
+        assert!(effects.unwrap().updates.is_empty());
+        shown
+            .pump("another start", |shown| {
+                of_branch(shown)[0].1.base.as_deref() == Some("develop")
+            })
+            .await;
+        assert_eq!(of_branch(&shown)[0].0, pane);
+        assert_eq!(compared(&shown).len(), 2);
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);

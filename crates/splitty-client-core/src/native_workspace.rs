@@ -1,5 +1,6 @@
 //! Own the local service and route workspace intents on one ordered connection.
 mod capability_gate;
+mod checkouts;
 mod editor_uri;
 mod editors;
 mod ended;
@@ -38,6 +39,7 @@ use crate::{
     zoom::{ZoomAction, ZoomResult},
     Event,
 };
+pub use checkouts::CheckoutQuestion;
 pub use editor_uri::{local_editor_uri, remote_editor_uri, HandoffEditor};
 pub use editors::{
     preferred_editor, AppEditor, EditorOutcome, EditorRequest, EditorSettings, EditorUpdate,
@@ -52,6 +54,7 @@ pub use presence::{
     PtySize, SizePolicy, WindowPresence, WindowPresenceCell, WindowPresences, ACTIVITY_INTERVAL,
 };
 use splitty_core::protocol::capability;
+pub use splitty_core::protocol::checkout::{Choices, Summary, Worktree};
 use splitty_core::protocol::message_type::MessageType;
 pub use ssh_prompts::SshPrompt;
 use std::{
@@ -230,12 +233,25 @@ pub enum CommandKind {
         pane: String,
         address: crate::external_links::WebUrl,
     },
-    /// Review the working tree of this terminal on its own service.
+    /// Review what the branch in this folder has changed since it left `base`,
+    /// or the nearest main branch. A service without such comparisons shows the
+    /// unstaged changes.
     OpenDiff {
         screen: String,
         pane: String,
         directory: String,
+        base: Option<String>,
     },
+    /// Have a comparison pane show what the branch has changed since it left
+    /// `base`, or the nearest main branch.
+    SetComparison {
+        screen: String,
+        pane: String,
+        base: Option<String>,
+    },
+    /// Ask about the repository around a folder. The answer goes to the channel
+    /// of the question.
+    AskCheckout(CheckoutQuestion),
     /// Show a file of the pane's machine, by its absolute path, in a pane in
     /// front of this one or beside its other documents.
     OpenFile {
@@ -268,8 +284,8 @@ pub enum CommandKind {
         picture: usize,
         if_version: Option<String>,
     },
-    /// Ask what the pane's file or folder changed since the last commit,
-    /// unless the answer still is `if_version`.
+    /// Ask what the pane's file or folder changed since the last commit, or
+    /// since its branch began, unless the answer still is `if_version`.
     ReadChanges {
         pane: String,
         read: crate::document::ChangesRead,
@@ -763,6 +779,7 @@ fn outdated_command(
         | CommandKind::ReadViewer { .. }
         | CommandKind::ReadChanges { .. }
         | CommandKind::AskFolder(_)
+        | CommandKind::AskCheckout(_)
         | CommandKind::AnchorViewer { .. } => None,
         _ => Some(rejected_command(source, command, reason)),
     }

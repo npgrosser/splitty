@@ -346,6 +346,12 @@ impl WindowWorkspace {
         })
     }
 
+    /// Whether the machine of a source compares from where a branch began, and
+    /// answers questions about a checkout.
+    pub fn compares_branches(&self, id: SourceId) -> bool {
+        self.offers(id, splitty_core::protocol::capability::BRANCH_CHANGES)
+    }
+
     /// Whether what `capability` brings gets through to the machine of a source.
     pub(crate) fn passes_on(&self, id: SourceId, capability: &str) -> bool {
         let local = self.local_source();

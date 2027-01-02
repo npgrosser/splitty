@@ -14,7 +14,7 @@ pub(super) enum FolderAction {
     Split,
     /// A terminal in front of it.
     Tab,
-    /// What Git knows as changed there.
+    /// What the branch there has changed.
     Review,
 }
 
@@ -426,7 +426,7 @@ impl Workspace {
         );
     }
 
-    /// Show what Git knows as changed in the focused pane's folder.
+    /// Show what the branch in the focused pane's folder has changed.
     pub(super) fn review_focused_changes(&mut self, cx: &mut Context<Self>) {
         let target = self.focused_pane_action();
         if let Some((target, screen)) = target.zip(self.current_screen_key()) {
@@ -464,6 +464,7 @@ impl Workspace {
             screen: screen.to_owned(),
             pane: pane.to_owned(),
             directory,
+            base: None,
         };
         self.presence.wrote();
         self.send_captured(source, review, cx);

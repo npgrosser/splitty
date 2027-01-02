@@ -204,3 +204,31 @@ fn a_comparison_with_the_last_commit_is_only_asked_of_a_service_that_offers_it()
     assert!(!admits(&read, &[capability::VIEWER_FOLDERS.into()]));
     assert!(admits(&read, &[capability::VIEWER_CHANGES.into()]));
 }
+
+#[test]
+fn what_is_about_a_branch_needs_a_service_that_compares_branches() {
+    let mut read = crate::document::ChangesRead::new(None, None);
+    read.since = Some(Default::default());
+    let (reply, _) = tokio::sync::mpsc::channel(1);
+    let pane = || "p".to_owned();
+    for kind in [
+        CommandKind::ReadChanges {
+            pane: pane(),
+            read,
+            if_version: None,
+        },
+        CommandKind::SetComparison {
+            screen: "s".into(),
+            pane: pane(),
+            base: None,
+        },
+        CommandKind::AskCheckout(crate::native_workspace::CheckoutQuestion::Choices {
+            directory: "/w".into(),
+            reply,
+        }),
+    ] {
+        let others = [capability::VIEWER_CHANGES, capability::VIEWER_DIFFS];
+        assert!(!admits(&kind, &others.map(Into::into)));
+        assert!(admits(&kind, &[capability::BRANCH_CHANGES.into()]));
+    }
+}

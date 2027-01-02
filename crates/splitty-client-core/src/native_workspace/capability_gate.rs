@@ -31,6 +31,9 @@ pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
             Some(_) => capability::VIEWER_HTML_FILES,
             None => capability::VIEWER_HTML_ASSETS,
         }),
+        CommandKind::ReadChanges { read, .. } if read.since.is_some() => {
+            Some(capability::BRANCH_CHANGES)
+        }
         CommandKind::ReadChanges { .. } => Some(capability::VIEWER_CHANGES),
         CommandKind::WriteViewer(_) => Some(capability::VIEWER_WRITE),
         CommandKind::AskFolder(request) => match request.ask {
@@ -40,6 +43,9 @@ pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
             FolderAsk::CancelUpload(_) => Some(capability::UPLOAD_CONTROL),
         },
         CommandKind::OpenDiff { .. } => Some(capability::VIEWER_DIFFS),
+        CommandKind::SetComparison { .. } | CommandKind::AskCheckout(_) => {
+            Some(capability::BRANCH_CHANGES)
+        }
         CommandKind::ManagePortCatalog { .. } => Some(capability::PORT_CATALOG),
         CommandKind::MoveGroup { .. } => Some(capability::LAYOUT_ARRANGE),
         CommandKind::TransferGroup { .. } => Some(capability::TAB_GROUP_TRANSFER),

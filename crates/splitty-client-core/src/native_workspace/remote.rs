@@ -808,11 +808,13 @@ impl<'a> Remotes<'a> {
                 | CommandKind::ReadChanges { .. }
                 | CommandKind::WriteViewer(_)
                 | CommandKind::AskFolder(_)
+                | CommandKind::AskCheckout(_)
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }
                 | CommandKind::OpenPage { .. }
                 | CommandKind::OpenDiff { .. }
+                | CommandKind::SetComparison { .. }
                 | CommandKind::OpenFile { .. }
                 | CommandKind::Annotate { .. }
                 | CommandKind::AnswerReview { .. }

@@ -1,6 +1,7 @@
 //! A window's ordered native stream, without renderer or endpoint authority.
 use base64::Engine as _;
 use serde_json::{json, Value};
+use splitty_core::mux::diff::Comparison;
 use splitty_core::mux::ScreenOp;
 use splitty_core::protocol::message_type::MessageType;
 use splitty_core::protocol::{capability, MAX_INPUT_BYTES};
@@ -931,16 +932,23 @@ impl Client {
         })
     }
 
-    pub(crate) fn open_diff(&self, screen: &str, pane: &str, directory: &str) -> io::Result<()> {
+    pub(crate) fn open_diff(
+        &self,
+        screen: &str,
+        pane: &str,
+        comparison: &Comparison,
+    ) -> io::Result<()> {
         identifier(screen)?;
         identifier(pane)?;
-        if !splitty_core::mux::viewer_path_is_valid(directory) {
-            return Err(invalid("Invalid working directory"));
+        if !comparison.is_valid() {
+            return Err(invalid("Invalid working directory or branch"));
         }
-        self.command(directory.len(), || {
+        let size = comparison.directory.len() + comparison.base.as_ref().map_or(0, String::len);
+        self.command(size, || {
+            let mut source = json!(comparison);
+            source["kind"] = json!("diff");
             json!({"type":"mux.op","screenId":screen,"op":{
-                "type":"open_viewer","paneId":pane,"placement":"tab",
-                "source":{"kind":"diff","directory":directory}
+                "type":"open_viewer","paneId":pane,"placement":"tab","source":source
             }})
         })
     }

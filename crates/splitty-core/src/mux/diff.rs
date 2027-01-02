@@ -22,6 +22,14 @@ pub const MAX_FILES: usize = 5000;
 pub const LEFT_OUT: &str = "Not shown: ";
 
 impl ViewerSource {
+    /// What a comparison pane compares.
+    pub fn comparison(&self) -> Option<&Comparison> {
+        match self {
+            Self::Text { diff, .. } => diff.as_ref(),
+            Self::File { .. } => None,
+        }
+    }
+
     pub fn is_diff(&self) -> bool {
         match self {
             Self::Text { diff, .. } => diff.is_some(),

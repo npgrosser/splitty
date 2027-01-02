@@ -57,9 +57,11 @@ The service checks each path before it goes into the index, by size, kind and wh
 
 ### In the window
 
-- The review's header names the branch, what the comparison begins with, the number of files and lines, and how far the other branch has gone on. A menu there switches: *Whole branch*, *Not committed*, *Other branch…*, and the other worktrees.
-- The list of files stands beside the patch where the pane is wide enough, and above it otherwise.
-- A tick per file is kept in the window's memory for the pane, with a digest of the file's patch. It holds while the digest does.
+- The review's header names the branch and what the comparison begins with. That name opens a menu: *Whole Branch*, the further main branches, *Since the Last Commit*, and *Other Branch or Worktree…*. The last one opens the panel of the command palette with both, where a name is found by typing. A menu would have to wait for the service, and a repository can have hundreds of branches.
+- Above the files stand their number, the lines, the commits of the branch and how far the other one has gone on. All of it comes from the patch in view, never from the record, which may already name the next comparison.
+- While a process waits for the review the menu is off, since the service would refuse the change.
+- The list of files stands beside the patch where the pane is wide enough, and above it otherwise. It names the file first and then its folder, because a narrow column cuts off the end.
+- The ticks of a pane are digests of files' patches in the window's memory. A digest leaves out the line numbers and the IDs of the contents, so it holds when the changes only move or the comparison begins at another commit. A file that is known by its ID alone, such as a picture, keeps that. Files that are only named have none and offer no tick.
 - The explorer has one line for Git in a repository: branch, what the marks compare with, number of changed files, and the way to the review. The default there is the last commit: while somebody reads and edits, that is what "changed" means. The choice belongs to the pane and lasts as long as it does.
 - The chat asks for the summary when it comes on display, when the branch changes and when a turn ends, not in between.
 - The menu of the branch in the chat and the terminal's Review Changes open the same comparison. With a service that lacks the capability they open what they did before.

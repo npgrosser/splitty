@@ -19,7 +19,7 @@ use splitty_client_core::workspace::ViewerState;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const NOTES_WIDTH: f32 = 300.;
+pub(super) const NOTES_WIDTH: f32 = 300.;
 const NOTE_TEXT: f32 = 12.;
 const NOTE_META: f32 = 10.5;
 
