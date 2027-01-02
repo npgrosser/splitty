@@ -1522,6 +1522,11 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn problem_fixture(&self) -> Option<SharedString> {
+        self.problem.clone()
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn run_fixture(&mut self, cli: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = (*self.frame).clone();
         next.foreground = Some(cli.into());
@@ -1868,7 +1873,13 @@ impl Panel {
         cx.notify();
         let terminal = self.live.terminal.downgrade();
         cx.spawn_in(window, async move |this, cx| {
-            let result = typing::send_now(terminal, cx).await;
+            let panel = this.clone();
+            let newest = move |cx: &App| {
+                let entries = &panel.upgrade()?.read(cx).frame.entries;
+                let to_agent = |e: &&Entry| e.author.kind != AuthorKind::Assistant;
+                entries.iter().rfind(to_agent).map(|e| e.id.clone())
+            };
+            let result = typing::send_now(terminal, newest, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.line_is_free(window, cx);
                 this.problem = match result {
@@ -1880,9 +1891,7 @@ impl Panel {
                     Err(typing::Refusal::NotReady) => {
                         Some("The terminal shows something else right now.".into())
                     }
-                    Err(typing::Refusal::Unsent) => {
-                        Some("The terminal still shows a waiting message.".into())
-                    }
+                    Err(typing::Refusal::Unsent) => Some(STILL_WAITS.into()),
                     Err(refusal) => Some(refusal.message().into()),
                 };
             });
@@ -1929,6 +1938,9 @@ impl Panel {
         self.cli().or_else(|| self.launch.map(|l| l.cli.id()))
     }
 }
+
+/// Holds only as long as the terminal offers to send.
+const STILL_WAITS: &str = "The terminal still shows a waiting message.";
 
 /// Stands for a conversation without an address.
 const NEW: &str = "new";

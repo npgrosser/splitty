@@ -940,6 +940,10 @@ pub(super) struct Cli {
     viewed: bool,
 }
 
+/// A background command has ended. Claude Code takes up what waits only as far as
+/// this.
+const REPORT: &str = "<task-notification>";
+
 impl Cli {
     pub(super) fn screen(&self) -> String {
         let rule = "─".repeat(40);
@@ -1011,8 +1015,14 @@ impl Cli {
                 self.draft = std::mem::take(&mut self.stash);
             }
             b"\x1b[13;5u" => {
-                let queue = self.queue.as_mut().map(std::mem::take);
-                self.sent.extend(queue.unwrap_or_default());
+                let queue = self.queue.get_or_insert_default();
+                let report = queue.iter().position(|m| m == REPORT);
+                let taken = queue.drain(..report.unwrap_or(queue.len()));
+                self.sent.extend(taken);
+                // The report goes to the agent later, in a turn of its own.
+                if report.is_some() {
+                    queue.remove(0);
+                }
             }
             b"\x05" => self.home = false,
             b"\x1b[A" | b"\x1bOA" => {
@@ -6090,6 +6100,81 @@ fn a_message_that_waits_can_go_out_now() {
         let draft = window.update(|_, cx| panel.read(cx).draft_text(cx).to_string());
         assert_eq!(draft, "", "it waits in the chat");
     });
+}
+
+#[test]
+fn messages_behind_a_report_go_out_now_as_well() {
+    use super::chrome::view_tests::click;
+    const NOTICE: &str = "The terminal still shows a waiting message.";
+    const TYPED: &str = "typed in the terminal";
+    for (recorded, last) in [(true, "two"), (true, TYPED), (false, "two")] {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.step_fixture(agentctl_protocol::ActivityStatus::Started, window, cx);
+                    p.focus_draft(window, cx);
+                });
+            });
+            window.update(|_, cx| terminal.update(cx, |t, cx| t.feed(b"\x1b[>1u", false, cx)));
+            cli.queue = Some(Vec::new());
+            for keys in ["o n e enter", "t w o enter"] {
+                if last == TYPED && keys.starts_with('t') {
+                    continue;
+                }
+                window.simulate_keystrokes(keys);
+                for _ in 0..3 {
+                    cli.run(window, &mut receiver, &terminal);
+                }
+            }
+            let queue = cli.queue.as_mut().unwrap();
+            if last == TYPED {
+                queue.push(TYPED.into());
+            }
+            assert_eq!(*queue, ["one", last]);
+            queue.insert(1, REPORT.into());
+            cli.paint(window, &terminal);
+            std::thread::sleep(std::time::Duration::from_millis(1600));
+            window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+            pass(window, 0);
+            let presses = |cli: &Cli| {
+                let keys = cli.keys.iter().filter(|k| *k == b"\x1b[13;5u");
+                keys.count()
+            };
+            let problem = |window: &mut VisualTestContext| {
+                window.update(|_, cx| panel.read(cx).problem_fixture())
+            };
+            click(window, "agent-send-now");
+            cli.run(window, &mut receiver, &terminal);
+            // The screen looks as before, so nobody knows yet what the key did.
+            assert_eq!(cli.sent, ["one"]);
+            assert_eq!(presses(&cli), 1);
+            if recorded {
+                window.update(|window, cx| {
+                    panel.update(cx, |p, cx| p.record_fixture("one", window, cx))
+                });
+                for _ in 0..2 {
+                    cli.run(window, &mut receiver, &terminal);
+                    assert_eq!(cli.sent, ["one", last]);
+                    assert_eq!(presses(&cli), 2);
+                }
+            } else {
+                for _ in 0..10 {
+                    cli.run(window, &mut receiver, &terminal);
+                }
+                assert_eq!(problem(window).as_deref(), Some(NOTICE));
+                assert_eq!(presses(&cli), 1);
+                // The agent takes them up by itself, and the notice is over.
+                cli.queue = Some(Vec::new());
+                cli.paint(window, &terminal);
+                cli.run(window, &mut receiver, &terminal);
+            }
+            assert_eq!(problem(window), None);
+            assert!(window.debug_bounds("agent-send-now").is_none());
+        });
+    }
 }
 
 #[test]

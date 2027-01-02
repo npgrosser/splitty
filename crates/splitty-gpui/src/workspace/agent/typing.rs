@@ -567,6 +567,49 @@ impl<'a> Line<'a> {
         Err(Refusal::Unconfirmed)
     }
 
+    /// Whether messages still wait after the CLI has taken up some. The screen can
+    /// look the same as before then, so the history tells: its `newest` message is
+    /// no longer the one from `before`.
+    async fn leaves_some(
+        &self,
+        before: Option<String>,
+        newest: impl Fn(&App) -> Option<String>,
+        cx: &mut AsyncApp,
+    ) -> Result<bool, Refusal> {
+        let mut waited = Duration::ZERO;
+        let (mut gone, mut stays) = (Duration::ZERO, Duration::ZERO);
+        let mut offered = true;
+        while waited < ECHO {
+            cx.background_executor().timer(POLL).await;
+            waited += POLL;
+            // Without an input line the screen says nothing: it can be a redraw,
+            // or a question of the agent, which stays.
+            let screen = self.screen(cx)?;
+            let screen = screen.filter(|screen| prompt::find(self.cli, screen).is_some());
+            offered = screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
+            gone = match screen {
+                Some(_) if !offered => gone + POLL,
+                _ => Duration::ZERO,
+            };
+            if gone >= MOVE {
+                return Ok(false);
+            }
+            // The history can be faster than the screen.
+            stays = match offered && cx.update(|cx| newest(cx)) != before {
+                true => stays + POLL,
+                false => Duration::ZERO,
+            };
+            if stays >= REST {
+                return Ok(true);
+            }
+        }
+        if offered {
+            Err(Refusal::Unsent)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// The line shows something else, or gave way to a dialog. A redraw that
     /// hides it for a moment does not count.
     async fn taken(
@@ -715,44 +758,36 @@ pub(super) async fn take_back(
     Ok(Returned::Partly(from))
 }
 
-/// Let Claude Code take up what waits. Whether anything did. It takes a text in
+/// Let Claude Code take up what waits. Whether it offered that. It takes a text in
 /// its line along, so there must be none. The look at the screen and the key
 /// belong together: nothing may change in between.
+///
+/// It takes up the messages only as far as the next report of a background
+/// command among them, so the key goes out again for those behind it. `newest` is
+/// the last message to the agent in the history, from wherever it came.
 pub(super) async fn send_now(
     terminal: WeakEntity<Terminal>,
+    newest: impl Fn(&App) -> Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<bool, Refusal> {
     let line = Line::new(&terminal, "claude", &|_, _| true);
-    let screen = line.screen(cx)?.ok_or(Refusal::NotReady)?;
-    if prompt::find(line.cli, &screen).is_none() {
-        return Err(Refusal::NotReady);
-    }
-    match prompt::offer(&screen) {
-        None => return Ok(false),
-        Some(prompt::Offer::WithDraft) => return Err(Refusal::Draft),
-        Some(prompt::Offer::Free) => line.press("enter", true, cx)?,
-    }
-    line.left.set(Left::Enter);
-    // Without an input line the screen says nothing: it can be a redraw, or a
-    // question of the agent, which stays.
-    let mut waited = Duration::ZERO;
-    let mut gone = Duration::ZERO;
-    let mut offered = true;
-    while gone < MOVE && waited < ECHO {
-        cx.background_executor().timer(POLL).await;
-        waited += POLL;
-        let screen = line.screen(cx)?;
-        let screen = screen.filter(|screen| prompt::find(line.cli, screen).is_some());
-        offered = screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
-        gone = match screen {
-            Some(_) if !offered => gone + POLL,
-            _ => Duration::ZERO,
-        };
-    }
-    if offered {
-        Err(Refusal::Unsent)
-    } else {
-        Ok(true)
+    loop {
+        let screen = line.screen(cx)?.ok_or(Refusal::NotReady)?;
+        if prompt::find(line.cli, &screen).is_none() {
+            return Err(Refusal::NotReady);
+        }
+        match prompt::offer(&screen) {
+            // Further ones have gone out by themselves.
+            None => return Ok(line.left.get() == Left::Enter),
+            Some(prompt::Offer::WithDraft) => return Err(Refusal::Draft),
+            Some(prompt::Offer::Free) => {}
+        }
+        let before = cx.update(|cx| newest(cx));
+        line.press("enter", true, cx)?;
+        line.left.set(Left::Enter);
+        if !line.leaves_some(before, &newest, cx).await? {
+            return Ok(true);
+        }
     }
 }
 

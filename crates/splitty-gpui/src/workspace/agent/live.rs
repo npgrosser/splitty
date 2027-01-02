@@ -670,6 +670,7 @@ impl Panel {
         // Sending leads back from the list of subagents to the line.
         let line = line.or_else(|| prompt::beside_list(&cli, screen.as_deref()?));
         if std::mem::replace(&mut self.live.now, now) != now {
+            self.problem.take_if(|text| !now && text == STILL_WAITS);
             cx.notify();
         }
         let dialog = screen
