@@ -15,6 +15,7 @@ mod view;
 
 use super::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use splitty_client_core::document::{
     folders::{Entry, Kind as ItemKind, Listing},
     Browse, FolderRead,
@@ -97,6 +98,8 @@ pub(super) struct Folder {
     awaited: Vec<String>,
     /// Whether the open menu is about what is chosen, or about the folder.
     menu_on: bool,
+    /// The menu over the list, until it closes.
+    menu: Option<WeakEntity<PopupMenu>>,
     hover: drag::Hover,
     transfers: Vec<transfer::Transfer>,
 }
@@ -148,6 +151,7 @@ impl Folder {
             chosen: Default::default(),
             awaited: Vec::new(),
             menu_on: false,
+            menu: None,
             hover: Default::default(),
             transfers: Vec::new(),
         };

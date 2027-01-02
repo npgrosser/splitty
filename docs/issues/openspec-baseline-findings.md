@@ -761,6 +761,12 @@ Hardening candidates, not open holes.
   already. A file beyond them is not part of the question. It is not replaced: it fails with "already there" and is
   named at the end. Possible fix: ask for the versions of exactly the files that are to be sent.
 
+- **A large review is compared anew for every MiB of its patch** (2027-01-02, `compare-with-branch`, and as old as
+  comparisons). The window reads a document in parts of 1 MiB, and for each of them the service runs Git again, since
+  it keeps nothing between two parts. A review of 7.3 MB took 5 to 10 s to appear in a debug build. Impact: a wait
+  with very large branches only. Next check: measure a release build. Possible fix: keep the last patch of a connection
+  until its last part has been read.
+
 - **Files copied in a file manager cannot be pasted under X11** (2027-01-02, `transfer-files-in-explorer`). The
   clipboard of `vendor/gpui_platform_linux` reads `text/uri-list` under Wayland only, so the explorer and a terminal
   get the names as text. A drop and the dialog work. Possible fix: read the list in `x11/clipboard.rs` as well, with

@@ -107,6 +107,18 @@ fn click_with(v: &mut Viewer<'_>, selector: &'static str, held: Modifiers) {
     v.draw();
 }
 
+fn goes_over(v: &mut Viewer<'_>, selector: &'static str) {
+    let at = place(v, selector);
+    v.window.simulate_mouse_move(at, None, Modifiers::default());
+    v.draw();
+}
+
+fn rests_for_a_tooltip(v: &mut Viewer<'_>) -> bool {
+    v.window.executor().advance_clock(Duration::from_secs(1));
+    v.draw();
+    v.is_shown("folder-tooltip")
+}
+
 fn opens_menu(v: &mut Viewer<'_>, selector: &'static str) {
     let at = place(v, selector);
     let none = Modifiers::default();
@@ -376,6 +388,27 @@ fn a_menu_is_about_what_is_under_the_pointer() {
             existing: false,
         };
         assert_eq!(action, expected);
+    });
+}
+
+/// The pointer comes, and the right button goes down before the row has said
+/// its name.
+#[test]
+fn a_tooltip_does_not_cover_the_menu() {
+    with_explorer(&ALL, |v| {
+        let comes = |v: &mut Viewer<'_>| {
+            goes_over(v, "folder-row-a.md");
+            goes_over(v, "folder-row-src");
+        };
+        comes(v);
+        assert!(rests_for_a_tooltip(v));
+        comes(v);
+        opens_menu(v, "folder-row-src");
+        assert!(!rests_for_a_tooltip(v) && v.is_shown("folder-menu-Download"));
+        keys(v, "escape");
+        assert!(!v.is_shown("folder-menu-Download"));
+        comes(v);
+        assert!(rests_for_a_tooltip(v));
     });
 }
 
@@ -686,6 +719,43 @@ fn a_drop_over_files_asks_once_and_keeps_to_the_answer() {
             assert!(!v.is_shown("folder-transfer"));
         });
     }
+}
+
+/// Above a few names the question lists them, and says each one as a whole.
+#[test]
+fn a_question_shows_every_file_it_is_about() {
+    let root = tempfile::tempdir().unwrap();
+    let docs = root.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let names = (1..=4).map(|n| format!("{}{n}.txt", "long-".repeat(40)));
+    let there = names.map(|name| {
+        std::fs::write(docs.join(&name), "new").unwrap();
+        Entry {
+            path: name,
+            kind: Kind::File,
+            size: 3,
+            version: Some("f-1".into()),
+        }
+    });
+    let there = Tree {
+        entries: there.collect(),
+        ..Default::default()
+    };
+    with_explorer(&ALL, |v| {
+        drops_files(v, std::slice::from_ref(&docs), "folder-list");
+        let request = asked(v).expect("a look at what is there");
+        does(v, &request, Ok(FolderAnswer::Tree(there)));
+        assert!(v.is_shown("folder-transfer-replace"));
+        for row in [
+            "folder-transfer-taken-0",
+            "folder-transfer-taken-1",
+            "folder-transfer-taken-2",
+            "folder-transfer-taken-3",
+        ] {
+            goes_over(v, row);
+            assert!(rests_for_a_tooltip(v), "{row}");
+        }
+    });
 }
 
 #[test]

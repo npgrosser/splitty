@@ -3,6 +3,7 @@
 //! its explorer and ends with it (`splitty_client_core::transfers` does the
 //! work).
 use super::moves::{count, name_of, says_failed};
+use super::view::whole;
 use super::*;
 use crate::workspace::file_transfer::format_bytes;
 use futures::channel::oneshot;
@@ -575,14 +576,22 @@ impl Workspace {
                 )
                 .children(listed.map(|paths| {
                     let rows = paths.len();
-                    let row = move |path: &String| {
-                        let name = div().truncate().child(hosts::display(path));
-                        div().h(chrome_rems(LISTED_ROW)).child(name)
+                    // Long ones often differ only at their ends.
+                    let row = move |at: usize| {
+                        let name = hosts::display(&paths[at]);
+                        div()
+                            .id(at)
+                            .debug_selector(move || format!("folder-transfer-taken-{at}"))
+                            .h(chrome_rems(LISTED_ROW))
+                            .truncate()
+                            .text_ellipsis_start()
+                            .child(name.clone())
+                            .tooltip(whole(name))
                     };
                     let list = uniform_list(
                         SharedString::from(format!("taken-{id}")),
                         rows,
-                        move |range, _, _| paths[range].iter().map(row).collect(),
+                        move |range, _, _| range.map(&row).collect(),
                     );
                     div()
                         .debug_selector(|| "folder-transfer-taken".into())

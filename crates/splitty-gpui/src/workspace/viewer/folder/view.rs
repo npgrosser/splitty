@@ -5,7 +5,8 @@ use super::*;
 use crate::workspace::file_transfer::format_bytes;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::Anchor;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{Anchor, AnyView};
 use splitty_client_core::hub::machine_of;
 
 fn icon(item: &Entry) -> IconName {
@@ -21,6 +22,20 @@ fn icon(item: &Entry) -> IconName {
             "toml" | "json" | "yaml" | "yml" => IconName::FileBraces,
             _ => IconName::FileText,
         },
+    }
+}
+
+/// A name as the tooltip of a row, which can be too narrow for it.
+pub(super) fn whole(name: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let name = SharedString::from(name);
+    move |window, cx| {
+        let name = name.clone();
+        let text = move |_: &mut Window, _: &mut App| {
+            let text = div().debug_selector(|| "folder-tooltip".into());
+            text.child(name.clone())
+        };
+        let tooltip = Tooltip::element(text).max_w(chrome_rems(480.));
+        tooltip.build(window, cx)
     }
 }
 
@@ -125,6 +140,9 @@ impl Workspace {
                     };
                     let listed = folder.only_changed;
                     let has_marks = folder.changed.count().is_some_and(|count| count > 0);
+                    // A tooltip that comes late would cover the menu.
+                    let menu = folder.menu.as_ref();
+                    let has_menu = menu.is_some_and(|menu| menu.upgrade().is_some());
                     range
                         .filter_map(|position| {
                             let index = *folder.visible.get(position)?;
@@ -256,10 +274,7 @@ impl Workspace {
                                     )
                                 })
                                 .when(!is_dir, |row| row.children(slot))
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                                        .build(window, cx)
-                                })
+                                .when(!has_menu, |row| row.tooltip(whole(tooltip)))
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
                                         let Some(list) = this
@@ -533,10 +548,7 @@ impl Workspace {
                         .text_ellipsis_start()
                         .text_color(rgb(colors.text))
                         .child(path.clone())
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(path.clone())
-                                .build(window, cx)
-                        }),
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
                 )
                 .children(self.pdf_controls(key, cx))
                 .children(self.edit_button(key, cx))

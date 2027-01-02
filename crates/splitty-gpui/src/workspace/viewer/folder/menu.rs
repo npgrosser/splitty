@@ -2,8 +2,8 @@
 //! pointer, with all that are chosen, or in the folder itself.
 use super::names::Purpose;
 use super::*;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::ClipboardItem;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::{ClipboardItem, DismissEvent};
 use splitty_client_core::capability;
 use std::rc::Rc;
 
@@ -227,8 +227,23 @@ impl Workspace {
         owner: &WeakEntity<Self>,
         key: &PaneKey,
         menu: PopupMenu,
-        cx: &mut App,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
+        let is_open = |owner: &WeakEntity<Self>, key: &PaneKey, menu, cx: &mut App| {
+            let _ = owner.update(cx, |this, cx| {
+                let folder = this.viewers.get_mut(key).and_then(|it| it.folder.as_mut());
+                if let Some(folder) = folder {
+                    folder.menu = menu;
+                    cx.notify();
+                }
+            });
+        };
+        is_open(owner, key, Some(cx.weak_entity()), cx);
+        let (open_in, menu_key) = (owner.clone(), key.clone());
+        let closes = move |_: &mut PopupMenu, _: &DismissEvent, cx: &mut Context<PopupMenu>| {
+            is_open(&open_in, &menu_key, None, cx);
+        };
+        cx.subscribe_self(closes).detach();
         let lines = owner.read_with(cx, |this, _| this.folder_menu_lines(key));
         menu_of(owner, key, menu, lines.unwrap_or_default(), cx)
     }
