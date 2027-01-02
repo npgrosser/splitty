@@ -7121,6 +7121,13 @@ fn the_branch_in_a_chat_says_how_much_has_changed_on_it() {
         assert!(!answer(window, reply, Err("git_timeout".to_owned())));
         assert!(window.debug_bounds("agent-checkout").is_some());
         show(window, "main", Status::Idle);
+        let [(_, late)] = &asked()[..] else {
+            panic!("one question");
+        };
+        look(window, false);
+        show(window, "fix", Status::Idle);
+        assert!(late.is_closed(), "this answer is about another branch");
+        look(window, true);
         let [(_, reply)] = &asked()[..] else {
             panic!("one question");
         };

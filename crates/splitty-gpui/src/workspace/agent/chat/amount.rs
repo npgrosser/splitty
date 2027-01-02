@@ -32,6 +32,7 @@ impl Amount {
         if other {
             self.place = place;
             self.found = None;
+            self.asked = None;
         }
         self.due |= self.sight && (ended || other);
     }

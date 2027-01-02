@@ -92,6 +92,15 @@ fn commits(count: u32) -> String {
     }
 }
 
+fn changed_files(count: usize, is_partial: bool) -> String {
+    match count {
+        _ if is_partial => format!("More than {count} changed files"),
+        0 => "No changed files".into(),
+        1 => "1 changed file".into(),
+        _ => format!("{count} changed files"),
+    }
+}
+
 /// What a comparison begins with. Until it has been read only its `base` says
 /// so.
 fn start_name(base: Option<&str>, standing: Option<&Standing>) -> String {
@@ -306,13 +315,9 @@ impl Workspace {
         let compared = self
             .compared(key)
             .filter(|_| is_known && self.compares_branches(key))?;
-        let says = match (changed.error, changed.count()) {
-            (Some(error), _) => Some(error.to_owned()),
-            (None, count) => count.map(|count| match count {
-                0 => "No changed files".into(),
-                1 => "1 changed file".into(),
-                _ => format!("{count} changed files"),
-            }),
+        let says = match changed.error {
+            Some(error) => Some(error.to_owned()),
+            None => (changed.count()).map(|count| changed_files(count, changed.is_partial())),
         };
         let colors = &self.appearance;
         let branch = compared.standing.as_ref().map(branch_label);
@@ -559,7 +564,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{facts, start_details, start_name, Heading, Standing};
+    use super::{changed_files, facts, start_details, start_name, Heading, Standing};
     use splitty_client_core::workspace::diff::Since;
 
     #[test]
@@ -591,6 +596,15 @@ mod tests {
             start_details(&begun),
             "1 commit and what is not committed, since this branch left main at 01234567"
         );
+
+        for (count, is_partial, says) in [
+            (0, false, "No changed files"),
+            (1, false, "1 changed file"),
+            (12, false, "12 changed files"),
+            (2048, true, "More than 2048 changed files"),
+        ] {
+            assert_eq!(changed_files(count, is_partial), says);
+        }
 
         let facts = |ahead, behind, left_out, unlisted| {
             let heading = Heading {
