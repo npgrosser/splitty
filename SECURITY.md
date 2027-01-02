@@ -42,6 +42,8 @@ and lifetime boundaries summarized here.
   pipes of its own `wsl.exe` child (Windows). They start no terminal-service TCP listener
   and never adopt an independently started daemon
   or its keeper sessions.
+- The app of a release asks GitHub once a day for the newest release, and
+  downloads nothing ([what is sent](docs/networking.md#the-check-for-a-newer-release)).
 - Explicit daemons accept UI clients on a private owner-only Unix socket.
   Endpoint paths reject symlinks, stale cleanup checks identity, and both ends
   verify peer ownership (`crates/splitty-server/src/native/endpoint.rs`).

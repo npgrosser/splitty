@@ -178,7 +178,8 @@ system's or a user's packages:
 Both packages put `splitty-gpui` and `splitty` on the `PATH` and bring the
 desktop entry. The app needs a Vulkan driver, which NixOS provides with
 `hardware.graphics.enable`. `splitty-bin` follows the release named in
-`packaging/nix/release.json`, which is updated after each release. `splitty`
+`packaging/nix/release.json`, which is updated after each release, but not for a
+prerelease. `splitty`
 has the servers for remote hosts built in only while its revision has the
 version of that release (the archives are the release's); at another version
 it is like any [build from source](#building-from-source).
@@ -234,7 +235,9 @@ browser downloaded the archive, run
 The app tells you below the workspace when a newer release is out, and the notice
 leads to its page. You install it as described for your system above. **Skip this
 version** keeps quiet until the one after. A prerelease is announced only
-if you run one yourself, and the finished release goes before it.
+if you run one yourself, and the finished release goes before it. To try one, take
+it from the [list of releases](https://github.com/npgrosser/splitty/releases), where it
+is marked **Pre-release**.
 
 The app asks GitHub for this once a day. **Settings → About → Check for updates**
 turns it off ([what is sent](networking.md#the-check-for-a-newer-release)). Builds

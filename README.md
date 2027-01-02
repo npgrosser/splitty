@@ -16,7 +16,8 @@
 - [**Workspace**](docs/guide.md) — Screens, tabs, split panes, layout templates
 - [**Remote development**](docs/remote.md) — Persistent SSH sessions, [your open Screens on another device](docs/open-screens.md), port forwarding, file transfers
 - [**Coding agents**](docs/agent-sessions.md) — Terminal and chat views, agent inbox, background jobs
-- [**Files and reviews**](docs/files-and-editors.md) — File explorer, document previews, Git diffs, inline comments
+- [**Files and reviews**](docs/files-and-editors.md) — File explorer, previews and editing, the changes of a whole branch, inline comments
+- [**Voice**](docs/voice.md) — Dictation, and an experimental [assistant](docs/assistant.md) that works in the app for you
 
 ## Install
 

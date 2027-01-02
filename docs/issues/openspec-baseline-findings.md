@@ -804,6 +804,12 @@ Hardening candidates, not open holes.
   get the names as text. A drop and the dialog work. Possible fix: read the list in `x11/clipboard.rs` as well, with
   the parser of `wayland/clipboard.rs`, then try it with a file manager.
 
+- **Only a release tests the server in the build that it ships** (2027-01-02). Hosts and WSL get a static musl build,
+  and the tests run with it in `server-payloads.yml` alone, which starts with a tag, once a week or by hand. The pushes
+  to `main` test the glibc build. An upload into a folder that cannot be listed left its unfinished file behind with musl
+  only, and no check before the tag showed it. Possible fix: run `cargo test --release --target x86_64-unknown-linux-musl`
+  for `splitty-core` and `splitty-server` in CI on pushes to `main`.
+
 ## Stale documentation
 
 - **The acceptance scripts of the desktop app no longer find its control socket** (2027-01-01,

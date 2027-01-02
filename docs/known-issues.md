@@ -1,21 +1,15 @@
 # Known Issues
 
-## Image paste from GNOME image viewers doesn't work (Linux/Wayland)
+## Copied files cannot be pasted under X11 (Linux)
 
-**Status:** Not a Splitty bug — GNOME/Wayland platform behavior.
+**Status:** Not implemented in the app.
 
-Copying an image with Ctrl+C in GNOME image viewers (Loupe, Eye of GNOME) and
-pasting into a CLI tool (Claude Code, Codex, etc.) inside Splitty does not
-work. Taking a screenshot and pasting directly works fine.
+Under Wayland, Ctrl+V in a terminal takes files that were copied in a file
+manager, and pictures that an image viewer such as GNOME's copies as a file.
+Under X11 the app reads only their names, and pastes those as text. A picture that
+is in the clipboard itself, such as a screenshot, works under both.
 
-**Cause:** GNOME image viewers copy a *file reference* (`text/uri-list`,
-`application/vnd.portal.files`) to the clipboard, not the actual image data
-(`image/png`). CLI tools like Claude Code call `wl-paste -t image/png`, which
-finds no matching MIME type and fails. This is not specific to Splitty — the
-same behavior occurs in any terminal.
-
-**Workaround:** Use the screenshot tool directly (GNOME Screenshot, PrtSc) —
-this places `image/png` on the clipboard and paste works as expected.
+**Workaround:** Drop the file onto the terminal.
 
 ## Middle-click paste of a terminal selection (Linux)
 

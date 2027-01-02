@@ -102,6 +102,9 @@ none yet.
 
 ## For coding agents
 
+- **Chat and inbox.** An agent that you start in a terminal also shows as a
+  [chat](agent-sessions.md). **Agents** in the drawer (Alt+A, macOS: ⌥⌘A) lists those
+  that wait for you or are done.
 - **Let an agent use Splitty.** Name the task and ask it to read the installed
   guide, for example “Read `splitty agent guide` and start the dev server in
   a Splitty tab.” For every session, write it into your
@@ -111,7 +114,7 @@ none yet.
 - **Viewer panes.** `splitty open PLAN.md` shows a file as a tab of the
   terminal, Markdown and HTML rendered, and follows its changes, so an agent
   can show you its plan or report. Several pictures open as one gallery. Drag the tab to a side to read it beside
-  the terminal. Use **Trust…** for local images and, on Windows and macOS,
+  the terminal. **Edit** in its bar changes a text file. Use **Trust…** for local images and, on Windows and macOS,
   scripts, stylesheets and fonts. Network access stays blocked.
 - **Diffs.** Open a `.diff` or `.patch` file the same way. Choose **Review Changes**
   in a terminal, or run `splitty diff --branch`, to see everything that its branch has

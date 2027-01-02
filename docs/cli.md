@@ -2,7 +2,8 @@
 
 One executable is the server, the daemon and the CLI. `splitty --help` lists
 every public command. See [Remote development](remote.md) for host connections,
-[Files and editors](files-and-editors.md) for `splitty open`, `splitty diff` and `splitty download`,
+[Files and editors](files-and-editors.md) for `splitty open`, `splitty diff`, `splitty review`,
+`splitty comments` and `splitty download`,
 and [the jobs guide](cli-jobs.md) for managed jobs for agents.
 
 ## Server modes

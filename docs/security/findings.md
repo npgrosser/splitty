@@ -125,8 +125,7 @@ Fresh setup and remote-only SSH recovery runs pass. A later WSL quoting
 failure prompted exact guest-identity guards. Their isolated runtime preflight
 and guarded WSL switch/restart rerun pass. Prior process-tree cleanup claims remain invalid. The pre-review platform acceptance matrix passed at its recorded revisions;
 review corrections require their own validation. Whole-framework allocation
-bounds remain outside the application-owned transport contract. See the
-[verification status](../../openspec/changes/native-client-transports/verification.md).
+bounds remain outside the application-owned transport contract.
 
 **SR-10.** CI runs `cargo deny check advisories bans sources` and `pnpm audit`
 for the architecture tooling on every push and weekly; Dependabot proposes updates

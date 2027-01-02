@@ -161,7 +161,8 @@ definitions are in `packaging/nix/`:
 
 `packaging/nix/update-release.sh <version>` writes the version and the
 checksums of a published release into `release.json`; run it and commit the
-file once the release workflow has published the release. Until then the
+file once the release workflow has published the release. Leave it out for a
+prerelease, which would otherwise reach everybody who installs the flake. Until then the
 flake keeps installing the release before it. `splitty` builds the release's
 four server archives in while the workspace version equals that release's
 and none otherwise, so a checkout between a version bump and that update has

@@ -88,8 +88,8 @@ row *Assistant* in the drawer opens it.
 
 **What it tells you** is a message. In the sidebar it has what it answers above it. It goes by
 itself once you had time to read it, which depends on its length, and so does a
-problem. It stays for as long as the pointer is on it, and the × that is there then
-puts it away at once. If you were typing and have not read it, the pill says *Answer*
+problem. It fades slowly, and pointing at it brings it back. It stays for as long as
+the pointer is on it, and the × that is there then puts it away at once. If you were typing and have not read it, the pill says *Answer*
 for a while, and a click shows it. The button with the
 corners opens all of them in a wider panel, where you can also clear them. They
 last until you quit Splitty or turn the assistant off, also when you close the
