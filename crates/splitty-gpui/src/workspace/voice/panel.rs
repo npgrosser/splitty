@@ -30,13 +30,16 @@ const ASKED_HEIGHT: f32 = 0.7;
 /// The same in a window that is lower than this.
 const LOW_HEIGHT: f32 = 0.88;
 const LOW: f32 = 560.;
-/// An answer makes room for the next one once there was time to read it: so
-/// long for any, and for each letter, and never sooner than this after the next
-/// one has come.
+/// An answer begins to fade once there was time to read it: so long for any,
+/// and for each letter.
 const READS: Duration = Duration::from_secs(4);
 const READS_LETTER: Duration = Duration::from_millis(50);
 const READS_AT_MOST: Duration = Duration::from_secs(40);
-const MAKES_ROOM: Duration = Duration::from_secs(3);
+/// It fades for so long, and the pointer can still bring it back. One that was
+/// read begins anew once the next one comes, so it is there for this long then.
+const DIMS: Duration = Duration::from_secs(3);
+/// What the pointer was on is all there for at least so long after that.
+const LINGERS: Duration = Duration::from_secs(3);
 /// What nobody has looked at for so long is no news any more.
 const FRESH: Duration = Duration::from_secs(120);
 /// Whoever types elsewhere for so long has read what has opened.
@@ -110,6 +113,22 @@ struct Leaving<T> {
     height: Pixels,
 }
 
+/// What fades by itself: a message with its number, or the trouble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Fading {
+    Message(usize),
+    Trouble,
+}
+
+/// The pointer was on it: since when, how much of it was there then, and how
+/// long it stays after that at least.
+#[derive(Clone, Copy)]
+struct Touched {
+    since: Instant,
+    from: f32,
+    until: Option<Instant>,
+}
+
 /// How much of the time has passed in which a row goes, and how high it was.
 type Gone = Option<(f32, Pixels)>;
 
@@ -156,6 +175,14 @@ pub(super) struct Shows {
     /// on the panel.
     pub(super) in_view: RefCell<Vec<usize>>,
     is_pointed_at: Cell<bool>,
+    /// What of it the pointer was on.
+    touched: RefCell<HashMap<Fading, Touched>>,
+    /// How much of all that is open beside the pill has not faded yet, as it
+    /// was drawn last.
+    pub(super) left: Cell<f32>,
+    /// The same for each message. One on its way out stays as faded as it was.
+    pub(super) levels: RefCell<HashMap<usize, f32>>,
+    trouble_goes: RefCell<Option<Task<()>>>,
     /// The same for the pill.
     is_pill_pointed_at: Cell<bool>,
     /// Where the ways are that come out of the pill then.
@@ -615,7 +642,7 @@ impl Workspace {
         };
         // Its share of the room that the pill leaves is above the pill.
         let part = f32::from(y) / 1000.;
-        let bubble = bubble.map(|(bubble, shown)| {
+        let bubble = bubble.map(|(bubble, shown, left)| {
             let away = GAP - SLIDES * (1. - shown);
             let place = div().absolute().left_0().right_0().flex().flex_col();
             let place = match y <= 500 {
@@ -629,7 +656,7 @@ impl Workspace {
                     .top_0()
                     .justify_end(),
             };
-            place.opacity(shown).child(row(2, bubble))
+            place.opacity(shown * left).child(row(2, bubble))
         });
         let pill = pill.map(|pill| {
             let place = div().absolute().size_full().flex().flex_col();
@@ -671,13 +698,13 @@ impl Workspace {
         Some(room.into_any_element())
     }
 
-    /// What is open beside the pill, and how much of it is there while it comes
-    /// or goes.
+    /// What is open beside the pill, how much of it is there while it comes or
+    /// goes, and how much of it has not faded by itself.
     fn render_bubble(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, f32)> {
+    ) -> Option<(AnyElement, f32, f32)> {
         let shows = &self.voice.shows;
         let mode = self.voice.mode.as_ref();
         let is_open = self.shows_assistant(window, cx);
@@ -712,6 +739,10 @@ impl Workspace {
             true => Shape::Bubble,
             false => shape,
         };
+        if is_open {
+            shows.left.set(self.left_of_bubble(mode, shape, cx));
+        }
+        let left = shows.left.get();
         let is_wide = shape == Shape::Panel || !mode.asks.is_empty();
         let bubble = menu_style::panel(&self.appearance)
             .map(|bubble| match is_wide {
@@ -734,7 +765,7 @@ impl Workspace {
             true => bubble.into_any_element(),
             false => Untouched(bubble.into_any_element()).into_any_element(),
         };
-        Some((bubble, shown))
+        Some((bubble, shown, left))
     }
 
     /// All of it that stays: whether it hears, what it works on, and whether
@@ -1299,7 +1330,7 @@ impl Workspace {
             .iter()
             .map(|(n, goal, gone)| (*n, goal.clone(), gone.is_none()));
         let goals_drawn: Vec<_> = goals_drawn.collect();
-        let (rows, first) = self.render_rows(mode, shape, messages, goals, cx);
+        let (rows, first) = self.render_rows(mode, shape, messages, goals, window, cx);
         if !fades {
             let shows = &self.voice.shows;
             let drawn = Drawn {
@@ -1327,6 +1358,7 @@ impl Workspace {
             }
         }
         let is_bare = shape == Shape::Bubble;
+        let left = self.left_around_rows(shape);
         div()
             .id("assistant")
             .debug_selector(|| "assistant".into())
@@ -1355,7 +1387,7 @@ impl Workspace {
                 }
             }))
             .on_hover(cx.listener(|this, is_pointed_at: &bool, _, cx| {
-                this.voice.shows.is_pointed_at.set(*is_pointed_at);
+                this.point_at_assistant(*is_pointed_at, cx);
                 cx.notify();
             }))
             .when(is_bare, |panel| panel.relative().group("assistant-bubble"))
@@ -1385,7 +1417,15 @@ impl Workspace {
                     false => answers,
                 })
             })
-            .children(trouble.map(|trouble| self.render_trouble(&trouble, cx)))
+            .children(trouble.map(|trouble| {
+                // In the drawer it lasts for as long as it is wrong.
+                let lasts = !is_island && trouble.is_about_the_key;
+                let level = match lasts {
+                    true => 1.,
+                    false => self.level_of_trouble(&trouble, window, cx) / left,
+                };
+                self.render_trouble(&trouble, cx).opacity(level.min(1.))
+            }))
             .map(|panel| match shape {
                 Shape::Drawer => panel
                     .children(self.render_way_back(cx).map(pressed))
@@ -1510,13 +1550,13 @@ impl Workspace {
     fn messages_in_view<'a>(&self, mode: &'a Mode, now: Instant) -> Vec<&'a Told> {
         let (told, shows) = (mode.goals.told(), &self.voice.shows);
         let mut in_view = shows.in_view.borrow_mut();
-        let ends = self.ends_of_messages(mode);
+        let fades = self.messages_fade_from(mode);
         let stays = |n: &usize| {
             let number = told[*n].number;
             let is_held = shows.is_pointed_at.get() && in_view.contains(&number);
             // What they were told before it was opened is no news.
             let is_old = number <= mode.told_before;
-            let is_read = ends[*n].map_or(is_old, |end| end <= now);
+            let is_read = fades[*n].map_or(is_old, |from| from + DIMS <= now);
             let mut over = shows.over.borrow_mut();
             if is_read && !is_held {
                 over.insert(number);
@@ -1528,21 +1568,189 @@ impl Workspace {
         messages
     }
 
-    /// When each message goes. The last one has half as much time again, since
-    /// nothing needs its room. None where it has never been in view.
-    fn ends_of_messages(&self, mode: &Mode) -> Vec<Option<Instant>> {
+    /// When each message begins to fade. None where it has never been in view.
+    fn messages_fade_from(&self, mode: &Mode) -> Vec<Option<Instant>> {
         let (told, came) = (mode.goals.told(), self.voice.shows.came.borrow());
-        let came: Vec<_> = told.iter().map(|it| came.get(&it.number)).collect();
-        let ends = told.iter().enumerate().map(|(n, message)| {
-            let reads = time_for(&message.text);
-            let came_at = *came[n]?;
-            match came.get(n + 1) {
-                Some(Some(next)) => Some((came_at + reads).max(**next + MAKES_ROOM)),
-                // The next one may be out of view for now.
-                _ => Some(came_at + reads.mul_f32(1.5)),
-            }
+        let fades = told.iter().enumerate().map(|(n, message)| {
+            let read = *came.get(&message.number)? + time_for(&message.text);
+            // The next one may be out of view for now.
+            let next = told.get(n + 1).and_then(|next| came.get(&next.number));
+            let from = next.map_or(read, |next| read.max(*next));
+            Some(self.lingers(Fading::Message(message.number), from))
         });
-        ends.collect()
+        fades.collect()
+    }
+
+    /// The same for the trouble.
+    fn trouble_fades_from(&self, trouble: &Trouble) -> Option<Instant> {
+        let read = trouble.came.get()? + time_for(&trouble.text);
+        Some(self.lingers(Fading::Trouble, read))
+    }
+
+    /// What the pointer was on fades no sooner than a while after that.
+    fn lingers(&self, what: Fading, from: Instant) -> Instant {
+        let touched = self.voice.shows.touched.borrow();
+        let until = touched.get(&what).and_then(|it| it.until);
+        until.map_or(from, |until| from.max(until))
+    }
+
+    /// How much is there of what fades `from` then. It goes slowly at first, so
+    /// that it can still be read, and is back soon below the pointer.
+    fn level(&self, what: Fading, from: Option<Instant>, now: Instant, cx: &App) -> f32 {
+        let shows = &self.voice.shows;
+        if cx.reduce_motion() {
+            return 1.;
+        }
+        let is_held = shows.is_pointed_at.get()
+            && match what {
+                Fading::Message(number) => shows.in_view.borrow().contains(&number),
+                Fading::Trouble => true,
+            };
+        let passed = from
+            .filter(|_| !is_held)
+            .map_or(Duration::ZERO, |from| now.saturating_duration_since(from));
+        if !passed.is_zero() {
+            let time = (passed.as_secs_f32() / DIMS.as_secs_f32()).min(1.);
+            return 1. - time * time;
+        }
+        let touched = shows.touched.borrow();
+        touched.get(&what).map_or(1., |it| {
+            let time = now.saturating_duration_since(it.since).as_secs_f32();
+            it.from + (1. - it.from) * (time / COMES.as_secs_f32()).min(1.)
+        })
+    }
+
+    /// How much is there of each message, by its number.
+    fn levels(&self, mode: &Mode, window: &Window, cx: &App) -> HashMap<usize, f32> {
+        let now = cx.background_executor().now();
+        let told = mode.goals.told().iter().zip(self.messages_fade_from(mode));
+        let in_view = self.voice.shows.in_view.borrow().clone();
+        let before = self.voice.shows.levels.take();
+        let levels = told.map(|(told, from)| {
+            let number = told.number;
+            if !in_view.contains(&number) {
+                return (number, before.get(&number).copied().unwrap_or(1.));
+            }
+            let level = self.level(Fading::Message(number), from, now, cx);
+            self.goes_on_fading(level, from, now, window, cx);
+            (number, level)
+        });
+        let levels: HashMap<_, _> = levels.collect();
+        self.voice.shows.levels.replace(levels.clone());
+        levels
+    }
+
+    fn level_of_trouble(&self, trouble: &Trouble, window: &Window, cx: &App) -> f32 {
+        let (now, from) = (
+            cx.background_executor().now(),
+            self.trouble_fades_from(trouble),
+        );
+        let level = self.level(Fading::Trouble, from, now, cx);
+        self.goes_on_fading(level, from, now, window, cx);
+        level
+    }
+
+    /// The next frame shows a little less of it, or a little more.
+    fn goes_on_fading(
+        &self,
+        level: f32,
+        from: Option<Instant>,
+        now: Instant,
+        window: &Window,
+        cx: &App,
+    ) {
+        let is_held = self.voice.shows.is_pointed_at.get();
+        let fades = !is_held && from.is_some_and(|from| from <= now && now < from + DIMS);
+        if !cx.reduce_motion() && (fades || (level > 0. && level < 1.)) {
+            window.request_animation_frame();
+        }
+    }
+
+    /// How much is there of what is open beside the pill. It fades with the last
+    /// of what it says, and not while there is something else in it.
+    fn left_of_bubble(&self, mode: &Mode, shape: Shape, cx: &App) -> f32 {
+        let has_more = shape != Shape::Bubble
+            || self.asks_user(mode)
+            || !mode.asks.is_empty()
+            || !self.tasks(mode, cx).is_empty();
+        if has_more {
+            return 1.;
+        }
+        let now = cx.background_executor().now();
+        let in_view = self.messages_in_view(mode, now);
+        let in_view: Vec<_> = in_view.iter().map(|told| told.number).collect();
+        let told = mode.goals.told().iter().zip(self.messages_fade_from(mode));
+        let messages = told
+            .filter(|(told, _)| in_view.contains(&told.number))
+            .map(|(told, from)| self.level(Fading::Message(told.number), from, now, cx));
+        let trouble = mode.trouble.as_ref().filter(|_| self.has_trouble(mode));
+        let trouble =
+            trouble.map(|it| self.level(Fading::Trouble, self.trouble_fades_from(it), now, cx));
+        messages.chain(trouble).reduce(f32::max).unwrap_or(1.)
+    }
+
+    /// What has faded as a whole does not fade once more in its rows.
+    fn left_around_rows(&self, shape: Shape) -> f32 {
+        match shape {
+            Shape::Drawer => 1.,
+            _ => self.voice.shows.left.get().max(f32::EPSILON),
+        }
+    }
+
+    /// The pointer comes to what it says, or leaves it. What was about to go is
+    /// all there again, and stays for a while after that.
+    fn point_at_assistant(&self, is_pointed_at: bool, cx: &mut Context<Self>) {
+        let shows = &self.voice.shows;
+        let Some(mode) = &self.voice.mode else {
+            shows.is_pointed_at.set(is_pointed_at);
+            return;
+        };
+        if shows.is_pointed_at.get() == is_pointed_at {
+            return;
+        }
+        let now = cx.background_executor().now();
+        // What has gone by now does not come back.
+        let in_view = self.messages_in_view(mode, now);
+        let in_view: Vec<_> = in_view.iter().map(|told| told.number).collect();
+        let told = mode.goals.told().iter().zip(self.messages_fade_from(mode));
+        let messages = told
+            .filter(|(told, _)| in_view.contains(&told.number))
+            .map(|(told, from)| (Fading::Message(told.number), from));
+        let trouble = mode.trouble.as_ref();
+        let trouble = trouble.map(|it| (Fading::Trouble, self.trouble_fades_from(it)));
+        let all: Vec<_> = messages
+            .chain(trouble)
+            .map(|(what, from)| (what, self.level(what, from, now, cx)))
+            .collect();
+        shows.is_pointed_at.set(is_pointed_at);
+        let mut touched = shows.touched.borrow_mut();
+        for (what, from) in all {
+            let until = (!is_pointed_at).then(|| now + LINGERS);
+            touched.insert(
+                what,
+                Touched {
+                    since: now,
+                    from,
+                    until,
+                },
+            );
+        }
+        drop(touched);
+        if !is_pointed_at {
+            Self::looks_again_after(LINGERS, cx);
+            Self::looks_again_after(LINGERS + DIMS, cx);
+            if mode.trouble.is_some() {
+                self.trouble_goes_after(LINGERS + DIMS, cx);
+            }
+        }
+    }
+
+    fn looks_again_after(time: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// Remember when messages have come, and look again once one of them makes
@@ -1558,7 +1766,7 @@ impl Workspace {
         // It can leave the window without a word.
         let has_pointer = window.is_window_hovered();
         if shows.had_pointer.replace(has_pointer) && !has_pointer {
-            shows.is_pointed_at.set(false);
+            self.point_at_assistant(false, cx);
         }
         let (view, moved) = (shows.scroll.bounds(), shows.scroll.offset().y);
         let drawn = shows.drawn.borrow();
@@ -1595,21 +1803,20 @@ impl Workspace {
         if let Some(trouble) = mode.trouble.as_ref().filter(|_| is_shown) {
             if self.has_trouble(mode) && trouble.came.get().is_none() {
                 trouble.came.set(Some(now));
-                self.trouble_goes_after(time_for(&trouble.text).mul_f32(1.5), cx);
+                let reads = time_for(&trouble.text);
+                Self::looks_again_after(reads, cx);
+                self.trouble_goes_after(reads + DIMS, cx);
             }
         }
         if !is_new {
             return;
         }
-        let ends = self.ends_of_messages(mode).into_iter().flatten();
-        for end in ends.chain([now + FRESH]) {
-            let left = end.saturating_duration_since(now);
+        let fades = self.messages_fade_from(mode).into_iter().flatten();
+        let looks = fades.flat_map(|from| [from, from + DIMS]);
+        for at in looks.chain([now + FRESH]) {
+            let left = at.saturating_duration_since(now);
             if !left.is_zero() {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(left).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                })
-                .detach();
+                Self::looks_again_after(left, cx);
             }
         }
     }
@@ -1617,31 +1824,35 @@ impl Workspace {
     /// What went wrong is read by then. Only what the user has to set right is
     /// still told by the sign.
     fn trouble_goes_after(&self, time: Duration, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+        let goes = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(time).await;
             let _ = this.update(cx, |this, cx| {
                 let now = cx.background_executor().now();
+                let trouble = this.voice.mode.as_ref();
+                let trouble = trouble.and_then(|mode| mode.trouble.as_ref());
+                let from = trouble.and_then(|it| this.trouble_fades_from(it));
+                let Some(from) = from else { return };
+                // Where the pointer was on it, it goes later.
+                let left = (from + DIMS).saturating_duration_since(now);
+                if !left.is_zero() {
+                    return this.trouble_goes_after(left, cx);
+                }
                 let shows = &mut this.voice.shows;
+                if shows.is_pointed_at.get() {
+                    return this.trouble_goes_after(DIMS, cx);
+                }
                 let trouble = this.voice.mode.as_mut().map(|mode| &mut mode.trouble);
                 let Some(trouble) = trouble else { return };
-                let is_read = |it: &Trouble| {
-                    let came = it.came.get();
-                    came.is_some_and(|came| now.duration_since(came) >= time)
-                };
-                let Some(read) = trouble.as_ref().filter(|it| is_read(it)) else {
-                    return;
-                };
-                if shows.is_pointed_at.get() {
-                    return this.trouble_goes_after(time, cx);
-                }
+                let Some(read) = trouble.as_ref() else { return };
                 match read.is_about_the_key {
                     true => shows.trouble = Some(read.text.clone()),
                     false => *trouble = None,
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        // There is one at a time.
+        self.voice.shows.trouble_goes.replace(Some(goes));
     }
 
     /// The messages to draw, and how much of those is gone that make room for
@@ -1751,6 +1962,7 @@ impl Workspace {
         shape: Shape,
         messages: Vec<(&Told, Gone)>,
         goals: Vec<(usize, Goal, Gone)>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let came = self.voice.shows.came.borrow();
@@ -1758,9 +1970,12 @@ impl Workspace {
             .iter()
             .position(|(told, _)| !came.contains_key(&told.number));
         drop(came);
-        let messages = messages
-            .into_iter()
-            .map(|(told, gone)| goes(render_message(told, shape, cx).into_any_element(), gone));
+        let (left, levels) = (self.left_around_rows(shape), self.levels(mode, window, cx));
+        let messages = messages.into_iter().map(|(told, gone)| {
+            let level = levels.get(&told.number).map_or(1., |level| level / left);
+            let message = render_message(told, shape, cx).opacity(level.min(1.));
+            goes(message.into_any_element(), gone)
+        });
         let mut rows: Vec<_> = messages.collect();
         let mut first = unread.take().unwrap_or(rows.len().saturating_sub(1));
         // In the island all text begins where that of a message does.
@@ -2407,7 +2622,8 @@ fn render_links(links: &[String], number: usize, cx: &App) -> Option<Div> {
     (!links.is_empty()).then(|| pressed(row.children(links)))
 }
 
-/// A row on its way out. It fades first, and then the others close up.
+/// A row on its way out. It fades first, and then the others close up. Nobody
+/// can click what is not there any more.
 fn goes(row: AnyElement, gone: Gone) -> AnyElement {
     let Some((time, height)) = gone else {
         return row;
@@ -2422,7 +2638,7 @@ fn goes(row: AnyElement, gone: Gone) -> AnyElement {
         .mb(chrome_rems(-GAPS * closed))
         .overflow_hidden()
         .opacity(1. - fades)
-        .child(row)
+        .child(Untouched(row).into_any_element())
         .into_any_element()
 }
 

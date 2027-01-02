@@ -4734,11 +4734,12 @@ fn in_the_drawer_it_covers_nothing_and_keeps_what_it_has_said() {
             "they point at it"
         );
         window.simulate_mouse_move(point(px(900.), px(300.)), None, Default::default());
-        pass(window, 0);
-        assert!(!is_in_view(window, "assistant-message-1"));
+        // Both are there for a while after that, and go then.
+        pass(window, 5500);
+        assert!(is_in_view(window, "assistant-message-1"));
         assert!(is_in_view(window, "assistant-message-2"));
-        // The last one goes as well once there was more than enough time.
-        pass(window, 4000);
+        pass(window, 1000);
+        assert!(!is_in_view(window, "assistant-message-1"));
         assert!(!is_in_view(window, "assistant-message-2"));
         assert_eq!(told(window), ["5173", "main"]);
         let width = update(window, &view, |w, _, _| px(w.drawer_width as f32));
@@ -5021,6 +5022,11 @@ fn on_an_island() -> VoiceSettings {
     }
 }
 
+/// How much of what is open beside the pill has not faded.
+fn left(window: &mut VisualTestContext, view: &Entity<Workspace>) -> f32 {
+    update(window, view, |w, _, _| w.voice.shows.left.get())
+}
+
 /// An answer brings nothing along but itself, and is gone once there was time
 /// to read it. Whoever wants to write then finds no answers from before.
 #[test]
@@ -5070,7 +5076,27 @@ fn an_answer_comes_alone_and_goes_by_itself() {
         ];
         assert_eq!(others.map(|part| is_in_view(window, part)), [false; 4]);
         assert!(!has_keyboard(window, &view));
-        pass(window, 6000);
+        pass(window, 5000);
+        assert_eq!(left(window, &view), 1., "there was no time to read it yet");
+        pass(window, 1800);
+        let faded = left(window, &view);
+        assert!(faded > 0. && faded < 1., "{faded}");
+        // The pointer brings it back, and it stays for a while after that.
+        let answer = window.debug_bounds("assistant-says").unwrap().center();
+        window.simulate_mouse_move(answer, None, Default::default());
+        pass(window, 50);
+        let back = left(window, &view);
+        assert!(back > faded && back < 1., "{faded} {back}");
+        pass(window, 200);
+        assert_eq!(left(window, &view), 1.);
+        pass(window, 10_000);
+        assert_eq!(left(window, &view), 1.);
+        window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        pass(window, 2500);
+        assert_eq!(left(window, &view), 1.);
+        pass(window, 2000);
+        let faded = left(window, &view);
+        assert!(faded > 0. && faded < 1., "{faded}");
         assert!(is_in_view(window, "assistant-says"));
         // It does not wait for an answer, whatever it ends with.
         let is_over = |window: &mut VisualTestContext| {
@@ -5271,6 +5297,64 @@ fn an_island_lists_what_it_works_on() {
     script.join().unwrap();
 }
 
+/// One that has faded stays so while its row closes, also where the next one
+/// comes just then. Beside a task only the answer fades.
+#[test]
+fn an_answer_that_has_faded_does_not_flash() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let nobody = Service::local(9);
+        let settings = VoiceSettings {
+            listen: true,
+            ..on_an_island()
+        };
+        let _directory = speech(window, &nobody, Some(key()), settings);
+        window.update(|window, _| window.activate_window());
+        tap(window, OPENS);
+        window.update(|_, cx| cx.set_reduce_motion(false));
+        let answers = |window: &mut VisualTestContext, title: &str| {
+            update(window, &view, |w, window, cx| {
+                w.assistant_returns_keyboard(window, cx);
+                let goals = &mut w.voice.mode.as_mut().unwrap().goals;
+                goals.works("Build");
+                let reached = splitty_client_core::assistant::Outcome::Reached;
+                goals.is_told(title, reached, "5173", &[]).unwrap();
+                cx.notify();
+            });
+            pass(window, 0);
+        };
+        let level = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.shows.levels.borrow().get(&1).copied().unwrap()
+            })
+        };
+        answers(window, "Port");
+        // 4.2 s to read it, and 3 s in which it fades.
+        pass(window, 4000);
+        assert_eq!(level(window), 1.);
+        pass(window, 2500);
+        let fades = level(window);
+        assert!(fades > 0. && fades < 0.6, "{fades}");
+        assert_eq!(left(window, &view), 1., "the task stays");
+        let is_over = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.shows.in_view.borrow().is_empty()
+            })
+        };
+        until(window, "its end", |window| is_over(window).then_some(()));
+        let faded = level(window);
+        assert!(faded < 0.1, "{faded}");
+        answers(window, "Branch");
+        assert!(is_in_view(window, "assistant-message-1"), "its row closes");
+        for _ in 0..40 {
+            assert!(level(window) <= faded);
+            pass(window, 10);
+        }
+        assert!(is_in_view(window, "assistant-message-2"));
+        assert!(!is_in_view(window, "assistant-message-1"));
+    });
+}
+
 /// A problem goes like an answer. Only what the user has to set right is still
 /// told by the sign.
 #[test]
@@ -5306,9 +5390,23 @@ fn a_problem_goes_once_it_was_read() {
             });
             assert_eq!(sign.is_some(), is_about_the_key, "{sign:?}");
         }
+        window.update(|_, cx| cx.set_reduce_motion(false));
         click(window, "assistant-unfold");
         assert!(is_in_view(window, "assistant-trouble"));
         assert!(!has_keyboard(window, &view));
+        // It fades like an answer, and is back below the pointer.
+        pass(window, 7300);
+        let faded = left(window, &view);
+        assert!(faded > 0. && faded < 1., "{faded}");
+        let trouble = window.debug_bounds("assistant-trouble").unwrap().center();
+        window.simulate_mouse_move(trouble, None, Default::default());
+        pass(window, 10_000);
+        assert_eq!(left(window, &view), 1.);
+        window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        pass(window, 2500);
+        assert_eq!(left(window, &view), 1.);
+        pass(window, 4000);
+        assert!(!is_in_view(window, "assistant"));
     });
 }
 
