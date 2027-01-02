@@ -18,7 +18,8 @@ const fn is_release(value: Option<&str>) -> bool {
 
 pub(crate) struct Updates {
     file: UpdateFile,
-    latest: Option<String>,
+    /// The versions of the last answer.
+    found: Vec<String>,
     /// The release that the user wants to hear of after the next start.
     later: Option<String>,
     /// Runs while the user wants the check.
@@ -37,7 +38,7 @@ impl Updates {
     fn with(file: UpdateFile) -> Self {
         Self {
             file,
-            latest: None,
+            found: Vec::new(),
             later: None,
             checks: None,
         }
@@ -52,11 +53,11 @@ impl Updates {
         }
         let checks = wanted.then(|| {
             cx.spawn(async move |cx| loop {
-                let answer = splitty_voice::web::get(releases::LATEST).await;
-                let latest = answer.and_then(|answer| releases::version_in(&answer));
-                let pause = if latest.is_some() { PAUSE } else { RETRY };
-                if let Some(latest) = latest {
-                    cx.update(|cx| Self::found(latest, cx));
+                let answer = splitty_voice::web::get(releases::address(APP)).await;
+                let found = releases::versions_in(&answer.unwrap_or_default(), APP);
+                let pause = if found.is_empty() { RETRY } else { PAUSE };
+                if !found.is_empty() {
+                    cx.update(|cx| Self::found(found, cx));
                 }
                 cx.background_executor().timer(pause).await;
             })
@@ -64,21 +65,20 @@ impl Updates {
         let updates = cx.global_mut::<Self>();
         updates.checks = checks;
         if !wanted {
-            updates.latest = None;
+            updates.found.clear();
         }
     }
 
-    fn found(latest: String, cx: &mut App) {
-        cx.global_mut::<Self>().latest = Some(latest);
+    fn found(versions: Vec<String>, cx: &mut App) {
+        cx.global_mut::<Self>().found = versions;
         cx.refresh_windows();
     }
 
     /// The release to tell the user of.
     pub(crate) fn news(cx: &App) -> Option<&str> {
         let updates = cx.try_global::<Self>()?;
-        let latest = updates.latest.as_deref()?;
-        let is_news = updates.file.settings().is_news(APP, latest);
-        (is_news && updates.later.as_deref() != Some(latest)).then_some(latest)
+        let news = updates.file.settings().news(APP, &updates.found)?;
+        (updates.later.as_deref() != Some(news)).then_some(news)
     }
 
     /// Whether the app checks. None where it has no check.
@@ -116,7 +116,7 @@ impl Updates {
         let mut updates = Self::with(UpdateFile::open(path));
         updates.checks = Some(Task::ready(()));
         cx.set_global(updates);
-        Self::found(latest.into(), cx);
+        Self::found(vec![latest.into()], cx);
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]

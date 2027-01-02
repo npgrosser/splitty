@@ -233,8 +233,8 @@ browser downloaded the archive, run
 
 The app tells you below the workspace when a newer release is out, and the notice
 leads to its page. You install it as described for your system above. **Skip this
-version** keeps quiet until the one after. Prereleases are never announced, and a
-prerelease you run hears only of a release that is newer than it.
+version** keeps quiet until the one after. A prerelease is announced only
+if you run one yourself, and the finished release goes before it.
 
 The app asks GitHub for this once a day. **Settings → About → Check for updates**
 turns it off ([what is sent](networking.md#the-check-for-a-newer-release)). Builds

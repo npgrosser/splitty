@@ -161,7 +161,9 @@ The desktop app of a release asks GitHub for the last release after it starts an
 then once a day, or hourly while that fails. It is one GET over HTTPS to
 `api.github.com/repos/npgrosser/splitty/releases/latest`, from the app itself and
 never from the local backend or a host. It names the program `Splitty` and
-nothing else: no version, no system, no identifier. GitHub sees the address it
+nothing else: no version, no system, no identifier. A prerelease asks for the
+last five releases instead (`releases?per_page=5`), so GitHub can tell that one
+runs. GitHub sees the address it
 comes from, as with any request.
 
 The app compares the versions itself, shows a notice for a newer one and
