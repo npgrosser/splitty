@@ -12,7 +12,7 @@ mod tests;
 mod view;
 
 use super::*;
-use gpui_kit::component::input::{EditorState, InputEvent, Search, TabSize};
+use gpui_kit::component::input::{EditorState, InputEvent, Position, Search, TabSize};
 use splitty_client_core::document::{
     Editable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
 };
@@ -970,6 +970,35 @@ impl Workspace {
     fn focused_viewer_key(&self) -> Option<PaneKey> {
         let model = self.selected_model()?;
         Some(model.pane_key(model.focused_pane()?))
+    }
+
+    /// The text of a pane that is being edited, as it is now.
+    pub(super) fn edited_text(&self, key: &PaneKey, cx: &App) -> Option<Arc<str>> {
+        let edit = self.edits.panes.get(key)?;
+        Some(Arc::from(edit.field.read(cx).value().to_string()))
+    }
+
+    /// Put the cursor at the beginning of a line, from 0. The keyboard stays in
+    /// the pane that has it.
+    pub(super) fn edit_line(
+        &mut self,
+        key: &PaneKey,
+        line: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let is_focused = self.focused_viewer_key().as_ref() == Some(key);
+        let Some(edit) = self.edits.panes.get(key) else {
+            return;
+        };
+        let keyboard = window.focused(cx).filter(|_| !is_focused);
+        edit.field.update(cx, |field, cx| {
+            let line = u32::try_from(line).unwrap_or(u32::MAX);
+            field.set_cursor_position(Position::new(line, 0), window, cx)
+        });
+        if let Some(keyboard) = keyboard {
+            keyboard.focus(window, cx);
+        }
     }
 
     /// Give the keyboard to the text of the focused pane. False without one.

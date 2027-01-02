@@ -406,6 +406,14 @@ impl ViewerPane {
         self.show_changes && self.changes.is_open() && self.is_compared()
     }
 
+    /// The changes in view are those of an earlier version, and what has
+    /// changed in this one is still open.
+    pub(super) fn compares_again(&self) -> bool {
+        let settled = self.changes.settled.as_ref();
+        let is_settled = settled.is_some_and(|(version, _)| *version == self.version);
+        self.shows_changes() && self.is_compared() && !is_settled
+    }
+
     pub(super) fn accept_changes(
         &mut self,
         id: Uuid,

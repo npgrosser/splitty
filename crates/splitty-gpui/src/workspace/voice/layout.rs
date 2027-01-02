@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::hosts::{HostAction, HostGroupTarget};
 use crate::workspace::transfer::pane_cwd;
 use splitty_client_core::assistant::{Place, View};
-use splitty_client_core::external_links::named_file;
+use splitty_client_core::external_links::{named_file, LinkedFile};
 use splitty_client_core::workspace::PaneKey;
 use std::collections::HashSet;
 
@@ -14,13 +14,16 @@ use std::collections::HashSet;
 const AGAIN: Duration = Duration::from_millis(80);
 
 /// The file or folder on the computer of a pane that works in `folder`.
-fn located(path: &str, folder: Option<&str>) -> Option<String> {
-    let path = path.trim_end_matches('/');
-    match path {
-        "." => folder.map(str::to_owned),
-        "" => Some("/".into()),
-        path => named_file(path, folder),
-    }
+fn located(path: &str, folder: Option<&str>) -> Option<LinkedFile> {
+    let path = match path.trim_end_matches('/') {
+        "." => folder?,
+        "" => "/",
+        path => return named_file(path, folder),
+    };
+    Some(LinkedFile {
+        path: path.to_owned(),
+        place: None,
+    })
 }
 
 impl Workspace {
@@ -192,7 +195,8 @@ mod tests {
             (".", folder),
             ("/", Some("/")),
         ] {
-            assert_eq!(located(path, folder).as_deref(), found, "{path}");
+            let located = located(path, folder).map(|file| file.path);
+            assert_eq!(located.as_deref(), found, "{path}");
         }
         assert_eq!(located("README.md", None), None);
     }
