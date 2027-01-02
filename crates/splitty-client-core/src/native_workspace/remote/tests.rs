@@ -1782,6 +1782,78 @@ async fn opened_host_screen<'a>(
     (remotes, id, token)
 }
 
+/// A pane of the host that shows `folder`.
+#[cfg(not(target_os = "windows"))]
+async fn opened_folder(
+    remotes: &mut Remotes<'_>,
+    window: &mut WindowWorkspace,
+    token: SourceToken,
+    ids: &crate::ScreenIds,
+    folder: &std::path::Path,
+) -> String {
+    let open = CommandKind::OpenFile {
+        new_tab: true,
+        screen: ids.screen_id.clone(),
+        pane: ids.pane_id.clone(),
+        path: folder.to_str().unwrap().into(),
+    };
+    remotes.command(window, Command::new(token, open)).unwrap();
+    let explorer = |window: &WindowWorkspace| {
+        let source = window.source(token.source_id())?;
+        let screen = source.screen(&ids.screen_id)?.snapshot()?;
+        let mut panes = screen.panes.values();
+        Some(panes.find(|pane| pane.viewer.is_some())?.id.to_string())
+    };
+    pump_first_host(remotes, window, |window, _| explorer(window).is_some()).await;
+    explorer(window).unwrap()
+}
+
+/// viewer-panes, Writing A File From A Window: a save in a pane of a host
+/// passes the remote command gate and reaches the host's service.
+#[cfg(not(target_os = "windows"))]
+#[tokio::test]
+async fn a_file_saved_on_a_remote_screen_reaches_its_host() {
+    use crate::document::{Browse, ViewerWrite, WritePlace};
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let folder = tempfile::tempdir().unwrap();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let ids = client.create_screen("Host screen").unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let (mut remotes, _, token) =
+        opened_host_screen(&service, &mut window, client, &ids.screen_id).await;
+    let pane = opened_folder(&mut remotes, &mut window, token, &ids, folder.path()).await;
+    let id = uuid::Uuid::new_v4();
+    let write = CommandKind::WriteViewer(ViewerWrite {
+        id,
+        pane,
+        text: "text".into(),
+        place: WritePlace::New(Browse {
+            directory: folder.path().to_str().unwrap().into(),
+            name: Some("a.txt".into()),
+        }),
+    });
+    let effects = remotes
+        .command(&mut window, Command::new(token, write))
+        .unwrap();
+    assert!(effects.updates.is_empty(), "the save is not rejected");
+    let file = folder.path().join("a.txt");
+    pump_first_host(&mut remotes, &mut window, |_, _| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text == "text")
+    })
+    .await;
+
+    remotes.hosts[0].setup = Some(Box::pin(async { Err(io::Error::other("test ended")) }));
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// Whether the host has sent this Screen.
 #[cfg(not(target_os = "windows"))]
 fn brings(step: &Step, screen: &str) -> bool {

@@ -806,6 +806,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::Minimize { .. }
                 | CommandKind::ReadViewer { .. }
                 | CommandKind::ReadChanges { .. }
+                | CommandKind::WriteViewer(_)
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }
