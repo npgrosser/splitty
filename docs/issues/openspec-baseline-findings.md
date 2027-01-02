@@ -927,6 +927,9 @@ that area touches them.
   `umask 002` because the fixtures allowed group writes. Check the fixtures with both `002` and `077`
   and create private files and directories explicitly. Preserve the production permission checks.
 
+- `a_message_that_waits_can_go_out_now` in `splitty-gpui` (`workspace/command_tests.rs`) failed once in a full run
+  beside another build (2027-01-02, `release-check`): the message still showed as waiting after it was sent. It passed
+  three times alone and in the next full run. Check whether the test awaits the answer to the send before it looks.
 - `managed_jobs_restore_as_interrupted_without_replaying_commands` in `splitty-server` (`tests/daemon_lifecycle.rs`)
   failed once while the computer was short of memory and swapped (2027-01-01): the second daemon did not report
   ready within its ten seconds. Its first line came three seconds after the first daemon had ended, and none followed

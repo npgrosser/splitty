@@ -1,10 +1,11 @@
 //! A comparison with this app is a reason to look at a connection.
 //! The host's current offer still decides whether it can be updated.
 use super::*;
+use crate::updates::Updates;
 use splitty_client_core::hub::OWN_MACHINE;
 use splitty_client_core::workspace::{HostPresentation, HostUpdateState};
 
-pub(super) const APP: &str = env!("CARGO_PKG_VERSION");
+pub(super) use crate::updates::APP;
 
 pub(super) fn older_host(host: &HostPresentation) -> bool {
     host.update_state() == HostUpdateState::Idle && host.daemon_older_than(APP)
@@ -74,7 +75,9 @@ impl Workspace {
             }
         }
         let visit = self.visit(cx).is_some();
-        if local.is_none() && own.is_none() && offers + older == 0 && !visit {
+        let release = Updates::news(cx);
+        let nothing_old = local.is_none() && own.is_none() && offers + older == 0;
+        if nothing_old && release.is_none() && !visit {
             return None;
         }
         let owner = model.lifecycle_token();
@@ -98,6 +101,26 @@ impl Workspace {
             .text_size(chrome_rems(12.));
         let width = f32::from(window.viewport_size().width) / self.appearance.zoom.window_scale();
         let wide = width - inset > 560.;
+        if let Some(version) = release {
+            let label = match wide && version.len() <= 20 {
+                true => format!("Splitty {version} available…"),
+                false => "New version…".into(),
+            };
+            let version = version.to_owned();
+            row = row.child(
+                Button::new("release-notice")
+                    .debug_selector(|| "release-notice".into())
+                    .small()
+                    .outline()
+                    .focus_ring(focus_visible(cx))
+                    .disabled(blocked)
+                    .label(label)
+                    .tooltip(format!("Splitty {version} is out. This is {APP}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.review_release(version.clone(), window, cx);
+                    })),
+            );
+        }
         if let Some(version) = local {
             let from = hosts::version_label(version);
             let detail = format!("Local backend {from} is older than Splitty {APP}");
@@ -167,6 +190,34 @@ impl Workspace {
         Some(row.children(self.render_visit(cx)).into_any_element())
     }
 
+    fn review_release(&mut self, version: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Splitty {version} is available");
+        let detail = format!(
+            "This is Splitty {APP}. The release page says what is new and has the downloads."
+        );
+        let buttons = ["Later", "Skip this version", "Open release page"];
+        prompt::set_theme(&self.appearance, cx);
+        let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.focus_current(window, cx);
+                match answer {
+                    Some(0) => Updates::later(version, cx),
+                    Some(1) => {
+                        if let Err(error) = Updates::skip(version, cx) {
+                            let text = format!("Could not remember the skipped version: {error}");
+                            this.show_notice(text, cx);
+                        }
+                    }
+                    Some(2) => cx.open_url(&splitty_client_core::releases::page(&version)),
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
     fn inspect_backend(
         &mut self,
         owner: SourceToken,
@@ -216,5 +267,87 @@ impl Workspace {
         self.model.as_ref().is_some_and(|model| {
             model.lifecycle_token() == owner && model.older_backend(APP) == Some(version)
         })
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests {
+    use super::{Updates, APP};
+    use crate::workspace::{chrome::view_tests::with_view, Workspace};
+    use gpui_kit::{Entity, Modifiers, VisualTestContext};
+    use splitty_client_core::workspace::WindowWorkspace;
+    use uuid::Uuid;
+
+    const NOTICE: &str = "release-notice";
+
+    fn with_release(latest: &str, run: impl FnOnce(&mut VisualTestContext, &Entity<Workspace>)) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("updates.json");
+        with_view(|window, view| {
+            window.update(|_, cx| {
+                cx.set_reduce_motion(true);
+                view.update(cx, |workspace, cx| {
+                    workspace.model = Some(WindowWorkspace::new(Uuid::new_v4()));
+                    cx.notify();
+                });
+                Updates::ui_test_found(path, latest, cx);
+            });
+            draw(window);
+            run(window, &view);
+        });
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn answer(window: &mut VisualTestContext, answer: &str) {
+        let notice = window.debug_bounds(NOTICE).expect("the notice");
+        window.simulate_click(notice.center(), Modifiers::default());
+        window.run_until_parked();
+        let (title, detail) = window.pending_prompt().expect("the question");
+        assert!(title.contains("999.0.0") && detail.contains(APP));
+        window.simulate_prompt_answer(answer);
+        draw(window);
+    }
+
+    #[test]
+    fn only_a_newer_release_gives_a_notice() {
+        for latest in ["0.0.1", APP, "unknown"] {
+            with_release(latest, |window, _| {
+                assert!(window.debug_bounds(NOTICE).is_none(), "{latest}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_notice_opens_the_release_page_and_stays() {
+        with_release("999.0.0", |window, _| {
+            assert!(window.opened_url().is_none(), "nothing opens by itself");
+            answer(window, "Open release page");
+            assert_eq!(
+                window.opened_url().as_deref(),
+                Some("https://github.com/npgrosser/splitty/releases/tag/v999.0.0")
+            );
+            assert!(window.debug_bounds(NOTICE).is_some());
+        });
+    }
+
+    #[test]
+    fn a_release_that_is_skipped_or_put_off_gives_no_notice_until_the_next_one() {
+        for (choice, after_a_start) in [("Skip this version", false), ("Later", true)] {
+            with_release("999.0.0", |window, _| {
+                answer(window, choice);
+                assert!(window.debug_bounds(NOTICE).is_none(), "{choice}");
+                let path = window.update(|_, cx| Updates::ui_test_path(cx));
+                for (latest, expected) in [("999.0.0", after_a_start), ("999.0.1", true)] {
+                    window.update(|_, cx| Updates::ui_test_found(path.clone(), latest, cx));
+                    draw(window);
+                    let shown = window.debug_bounds(NOTICE).is_some();
+                    assert_eq!(shown, expected, "{choice} {latest}");
+                }
+            });
+        }
     }
 }

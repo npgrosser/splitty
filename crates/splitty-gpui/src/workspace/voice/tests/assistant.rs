@@ -5,8 +5,9 @@ use super::super::mode::{Agrees, ASKED, UNANSWERED};
 use super::*;
 use crate::terminal::{LocalAction, ScrollStep};
 use crate::voice::Membership;
-use crate::workspace::command_tests::{model, no_floats, side_by_side, tabs};
+use crate::workspace::command_tests::{agent_model, model, no_floats, side_by_side, tabs};
 use crate::workspace::screenshot;
+use agentctl_protocol::Status;
 use gpui_kit::SharedString;
 use gpui_kit::{point, MouseButton};
 use serde_json::Value;
@@ -183,7 +184,19 @@ fn is_asked(window: &mut VisualTestContext, view: &Entity<Workspace>) -> SharedS
 
 /// Two Screens with a terminal each.
 fn two_terminals() -> WindowWorkspace {
-    let mut model = two_screens();
+    with_second_terminal(two_screens(), None)
+}
+
+/// The same, with shells whose processes are known: agents are looked for there.
+fn two_shells() -> WindowWorkspace {
+    let mut model = agent_model();
+    model
+        .ui_test_screen_order_fixture(&[("work", "Work"), ("second", "Second")], None)
+        .unwrap();
+    with_second_terminal(model, Some(41))
+}
+
+fn with_second_terminal(mut model: WindowWorkspace, shell: Option<u32>) -> WindowWorkspace {
     let owner = model.lifecycle_token();
     let mut source = model.source_mut(owner.source_id()).unwrap();
     let screen = json!({
@@ -195,8 +208,15 @@ fn two_terminals() -> WindowWorkspace {
     source
         .apply_snapshot(owner.connection_id(), &screen)
         .unwrap();
-    source.observe_attached(owner.connection_id(), "t0");
+    if shell.is_none() {
+        source.observe_attached(owner.connection_id(), "t0");
+    }
     drop(source);
+    if let Some(shell) = shell {
+        model
+            .ui_test_attach(owner.source_id(), "t0", shell)
+            .unwrap();
+    }
     model
 }
 
@@ -386,6 +406,98 @@ fn a_typed_request_acts_and_the_mode_stays_for_the_next() {
         });
         asks_for(window, "und jetzt?");
         pass(window, 500);
+    });
+    script.join().unwrap();
+}
+
+/// "Go to the next agent": one that has finished out of sight, and not the one
+/// that is as ready but was seen.
+#[test]
+fn it_goes_to_the_agent_that_is_in_the_inbox() {
+    let (service, script) = serve(|fake| async move {
+        let mut mind = fake.accept().await;
+        let first = told(&mind.asked().await);
+        let inbox = |list: &str| {
+            let mut lines = list.lines();
+            let line = lines.find(|line| line.starts_with("inbox of agents: "));
+            line.map(str::to_owned)
+        };
+        let line = inbox(&first[0]).unwrap();
+        let id = line.strip_prefix("inbox of agents: ").unwrap();
+        let id = id.strip_suffix(" (finished)").unwrap();
+        let pane = first[0]
+            .lines()
+            .skip_while(|line| !line.contains("\"Second\""));
+        let pane = pane.skip(1).next().unwrap();
+        assert!(pane.contains(&format!("pane {id} chat")), "{first:?}");
+        mind.respond(
+            "r1",
+            [act("c1", "show", "Next", true, json!({"target": id}))],
+        )
+        .await;
+        let later = told(&mind.asked().await);
+        let lines: Vec<_> = later.iter().filter_map(|part| inbox(part)).collect();
+        assert_eq!(lines.last().unwrap(), "inbox of agents: empty", "{later:?}");
+        let stays = format!("pane {id} chat");
+        assert!(later.iter().any(|part| part.contains(&stays)), "{later:?}");
+        mind.respond("r2", [done("c2", "More", "Nobody waits.")])
+            .await;
+        // The same line again is about another result.
+        let again = told(&mind.asked().await);
+        let lines: Vec<_> = again.iter().filter_map(|part| inbox(part)).collect();
+        assert_eq!(lines, [line.as_str()], "{again:?}");
+        mind.respond("r3", [done("c3", "Who", "Codex.")]).await;
+        let twice = told(&mind.asked().await);
+        let lines: Vec<_> = twice.iter().filter_map(|part| inbox(part)).collect();
+        assert_eq!(lines, [line.as_str()], "{twice:?}");
+        mind.respond("r4", [done("c4", "Again", "Codex again.")])
+            .await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, two_shells());
+        let _directory = speech(window, &service, Some(key()), typing());
+        window.update(|window, _| window.activate_window());
+        update(window, &view, |w, _, cx| {
+            w.fixture_running(&["p0", "q0"], false, cx);
+            w.fixture_conversation("work", cx);
+        });
+        pass(window, 1500);
+        for status in [Status::Busy, Status::Idle] {
+            for pane in ["p0", "q0"] {
+                update(window, &view, |w, _, cx| w.fixture_status(pane, status, cx));
+            }
+        }
+        sent(&mut receiver);
+        asks_for(window, "geh zum nächsten offenen Agenten");
+        let mut commands = Vec::new();
+        let second = until(window, "the way there", |_| {
+            commands.extend(sent(&mut receiver));
+            wanted(&commands)
+        });
+        assert_eq!(second.screen_id(), "second");
+        show(window, &view, &second);
+        // Once it was in view for a while, it has been seen.
+        pass(window, 1500);
+        assert!(inputs(&commands).is_empty(), "nothing is sent to it");
+        let says = |window: &mut VisualTestContext, text: &str, answer: usize| {
+            goes_on(window, text);
+            until(window, "the answer", |window| {
+                update(window, &view, |w, _, _| {
+                    let told = w.voice.mode.as_ref()?.goals.told();
+                    (told.len() == answer).then_some(())
+                })
+            });
+        };
+        says(window, "und weiter", 1);
+        window.deactivate_window();
+        pass(window, 0);
+        for (text, answer) in [("wer wartet?", 2), ("und jetzt?", 3)] {
+            for status in [Status::Busy, Status::Idle] {
+                update(window, &view, |w, _, cx| w.fixture_status("q0", status, cx));
+            }
+            says(window, text, answer);
+        }
     });
     script.join().unwrap();
 }

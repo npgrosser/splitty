@@ -25,6 +25,11 @@ model {
     description 'OpenAI\'s realtime API, with the key and at the expense of the user. It writes down dictation and is the model behind the assistant.'
   }
 
+  releases = system 'GitHub releases' {
+    #external
+    description 'The published releases of Splitty. The app asks for the last one once a day, unless the user turns that off.'
+  }
+
   splitty = system 'Splitty' {
     description 'Terminal multiplexer: the Rust server is the source of truth for screens, layouts and terminal sessions; the native desktop app and CLI are its clients.'
 
@@ -105,6 +110,10 @@ model {
   splitty.voice.voice_service -> speech_service 'sends sound, hints and requests, and takes text and calls' {
     technology 'WebSocket over TLS'
   }
+  splitty.gpui.gpui_updates -> releases 'asks for the last release' {
+    technology 'HTTPS'
+  }
+  splitty.client_core.client_releases -> splitty.config_files 'reads and writes updates.json'
   splitty.voice.voice_settings -> splitty.config_files 'reads and writes voice.json'
   splitty.voice.voice_costs -> splitty.config_files 'reads and writes voice-costs.json'
   user -> splitty.mobile 'works on hosts from a tablet or phone'

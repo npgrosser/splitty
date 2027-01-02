@@ -317,7 +317,7 @@ impl Workspace {
                     let noted = owner.update(cx, |this, cx| {
                         if let Some(sub) = this.agents.sources.get_mut(&source) {
                             sub.index = index;
-                            this.note_agents(source);
+                            this.note_agents(source, cx);
                             cx.notify();
                         }
                         // A host asks for the text of a terminal in its answer.
@@ -345,7 +345,7 @@ impl Workspace {
                 let _ = owner.update(cx, |this, cx| {
                     if let Some(sub) = this.agents.sources.get_mut(&source) {
                         sub.settled = true;
-                        this.note_agents(source);
+                        this.note_agents(source, cx);
                         cx.notify();
                     }
                 });
@@ -438,7 +438,7 @@ impl Workspace {
 
     /// Take over what a host says about the agents of its terminals. The first
     /// answers on a connection can be about fewer terminals and say less.
-    fn note_agents(&mut self, source: SourceToken) {
+    fn note_agents(&mut self, source: SourceToken, cx: &App) {
         let Some(sub) = self.agents.sources.get(&source) else {
             return;
         };
@@ -469,6 +469,7 @@ impl Workspace {
                 _ => {}
             }
         }
+        self.assistant_notices(cx);
     }
 
     /// Whether an agent runs in this terminal. `None` while its host has no
@@ -743,6 +744,26 @@ impl Workspace {
         self.answered(cx);
     }
 
+    /// The hosts say this of the conversation in a pane.
+    pub(in crate::workspace) fn fixture_status(
+        &mut self,
+        pane: &str,
+        status: Status,
+        cx: &mut Context<Self>,
+    ) {
+        let mut views = self.panes.values();
+        let view = views.find(|view| view.route.pane_id() == pane).unwrap();
+        let route = view.agent_route.clone();
+        for source in self.agents.sources.values_mut() {
+            for row in &mut Arc::get_mut(&mut source.index).unwrap().rows {
+                if row.tab.route == route {
+                    row.session.as_mut().unwrap().state = SessionState::new(status);
+                }
+            }
+        }
+        self.answered(cx);
+    }
+
     /// The agents in these terminals have no conversation yet.
     pub(in crate::workspace) fn fixture_new(&mut self, cx: &mut Context<Self>) {
         for source in self.agents.sources.values_mut() {
@@ -756,7 +777,7 @@ impl Workspace {
     /// The window hears about these answers as about any other.
     fn answered(&mut self, cx: &mut Context<Self>) {
         for source in self.agents.sources.keys().copied().collect::<Vec<_>>() {
-            self.note_agents(source);
+            self.note_agents(source, cx);
         }
         cx.notify();
     }

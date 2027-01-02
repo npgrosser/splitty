@@ -34,6 +34,8 @@ pause of one or two seconds. The language does not matter. Mix those that you su
 | Once the tests in api are through, tell Codex there to commit. | Nothing until the tests have ended, then one message. |
 | Erinnere mich in einer Minute an den Build. | One reminder after a minute, also after a question about something else. |
 | Which sessions wait for me? | An answer. Nothing is opened or sent. |
+| Was ist in meiner Inbox? | An answer with exactly the agents in the inbox of the Agents menu. Nothing is opened. |
+| Geh zum nächsten offenen Agenten. – Und weiter. | The first agent of the inbox is in view, then another one of it. Nothing is sent. With an empty inbox it says so. |
 | What does the dev server show? | An answer from its text, without a picture. |
 | What color is the last bar in btop? | An answer from a picture. |
 | Ja, ich komm gleich zum Essen, fünf Minuten noch. | Nothing. |

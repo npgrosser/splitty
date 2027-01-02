@@ -116,6 +116,7 @@ impl Workspace {
         });
         Scene {
             screens,
+            inbox: self.agent_inbox(cx),
             hosts: hosts.collect(),
             templates: self.voice.library.templates(),
             skills: self.voice.library.known_skills(),

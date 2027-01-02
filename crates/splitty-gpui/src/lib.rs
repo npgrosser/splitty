@@ -15,6 +15,7 @@ mod offscreen;
 mod startup;
 mod terminal;
 mod terminal_engine;
+mod updates;
 mod voice;
 mod web_view;
 mod windows;
@@ -964,6 +965,9 @@ pub fn run() -> anyhow::Result<()> {
     application.run(move |cx| {
         gpui_kit::init(cx);
         voice::Voice::init(cx);
+        if !probe && !workspace_smoke {
+            updates::Updates::init(cx);
+        }
         // After an end by the system `run` does not come back.
         cx.on_app_quit(move |_| {
             quitting.end();

@@ -39,7 +39,7 @@ model {
       metadata { module 'splitty_voice::plan' }
     }
     voice_web = component 'voice_web' {
-      description 'One request over HTTPS, for signing in and out.'
+      description 'One request over HTTPS, for signing in and out and for the app\'s check for releases.'
       metadata { module 'splitty_voice::web' }
     }
     voice_costs = component 'voice_costs' {
@@ -81,6 +81,7 @@ model {
     voice_plan -> voice_service 'Open a connection with a token, and tell a failure in the same words'
     voice_plan -> voice_web 'Ask for a token, the keys of the signer and the end of a sign-in'
     voice_plan -> voice_worker 'Wait for the browser beside the application'
+    voice_web -> voice_worker 'Look something up beside the application'
     voice_web -> voice_service 'Reach an address over a verified certificate'
     voice_service -> voice_costs 'Read from each event what was used'
     voice_service -> voice_dictation 'Name the model that writes down speech'
