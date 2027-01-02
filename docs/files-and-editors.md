@@ -54,6 +54,11 @@ sends directory arguments to the configured external editor.
   such files. The button with the number of changed files lists only these,
   from all subfolders and with deleted ones (**D**). There, a file opens with
   its diff.
+- The line at the bottom names the branch of that folder and what the letters
+  compare with. Click **since the last commit** there to have them begin where
+  the branch left the main one or another branch, so that committed work is
+  marked too. The choice stays with this explorer. **Review** opens the
+  [review](#review-changes) of the whole branch.
 - F5 refreshes the list and the marks and checks the open file at its original path. If
   the file has changed, the new content appears in place. If it disappeared
   or is unreadable, a warning marks the last loaded copy. You can still
@@ -205,6 +210,9 @@ side by side. In a file's own tab, click a line number there to comment on that
 line of the file. The marks follow edits and commits within a few seconds. A
 renamed file counts as deleted and new, and ignored files have no marks. Hosts
 need a current Splitty daemon and Git.
+
+In the explorer the marks of a file begin where those of its list do, which can be
+the start of the branch.
 
 ## Review changes
 

@@ -1,9 +1,10 @@
 //! Changes since the last commit, in a file's tab and in the explorer.
 use super::*;
 use crate::workspace::viewer::changes::Mode;
-use splitty_client_core::document::changes::{Changed, FileChange, FolderChanges, Status};
+use splitty_client_core::document::changes::{Changed, FileChange, FolderChanges, Fork, Status};
 use splitty_client_core::document::ChangesRead;
 use splitty_client_core::native_workspace::{ChangesData, FolderData};
+use splitty_client_core::workspace::diff::{Since, Standing};
 use std::time::Duration;
 
 const PATCH: &str = "diff --git a/main.rs b/main.rs\nindex 1..2 100644\n--- a/main.rs\n+++ b/main.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
@@ -266,6 +267,10 @@ fn the_source_of_code_says_nothing_about_the_next_document() {
 }
 
 fn list(entries: &[(&str, Status)]) -> Result<ChangesData, &'static str> {
+    list_of(entries, Standing::default())
+}
+
+fn list_of(entries: &[(&str, Status)], standing: Standing) -> Result<ChangesData, &'static str> {
     Ok(ChangesData::Folder(
         FolderChanges {
             entries: entries
@@ -276,7 +281,7 @@ fn list(entries: &[(&str, Status)]) -> Result<ChangesData, &'static str> {
                 })
                 .collect(),
             incomplete: false,
-            ..Default::default()
+            standing,
         }
         .into(),
     ))
@@ -314,6 +319,8 @@ fn the_explorer_marks_changes_and_goes_through_the_changed_files() {
                 ("src/new.rs", Status::New),
             ]),
         );
+        // This service knows no comparisons of a branch.
+        assert!(!v.is_shown("folder-checkout"));
         assert!(v.is_shown("folder-sign-M") && v.is_shown("folder-sign-•"));
         assert!(!v.is_shown("folder-sign-D"));
 
@@ -427,6 +434,100 @@ fn the_explorer_marks_changes_and_goes_through_the_changed_files() {
     });
 }
 
+/// viewer-panes, Changes Since The Last Commit (Since the branch began).
+#[test]
+fn the_marks_of_a_folder_can_begin_where_its_branch_did() {
+    let standing = |since: Option<&str>| Standing {
+        branch: Some("fix".into()),
+        since: since.map(|name| Since {
+            name: name.into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            ahead: 2,
+            behind: 0,
+        }),
+        others: vec!["origin/main".into()],
+    };
+    let fork = |base: Option<&str>| {
+        Some(Fork {
+            base: base.map(Into::into),
+        })
+    };
+    let committed = [("a.md", Status::Modified)];
+    with_trusted_viewer("/srv", |v| {
+        v.announce(&["branch-changes-v1"]);
+        open_folder(v);
+        let (read, _) = question(v);
+        assert_eq!(read.since, None, "the last commit counts at first");
+        assert!(
+            !v.is_shown("folder-checkout"),
+            "maybe there is no repository"
+        );
+        answer(v, &read, list_of(&[], standing(None)));
+        assert!(v.is_shown("folder-checkout") && !v.is_shown("folder-sign-M"));
+
+        // Everything on the branch is committed.
+        v.choose("comparison-start", 1);
+        let (read, _) = question(v);
+        assert_eq!(read.since, fork(None));
+        answer(v, &read, list_of(&committed, standing(Some("main"))));
+        assert!(v.is_shown("folder-sign-M"));
+        v.click("folder-changed");
+        v.click("folder-row-a.md");
+        previewed(v, "/srv/a.md", "f-1", "one\nTWO\nthree\n");
+        let (read, _) = question(v);
+        assert_eq!(read.since, fork(None));
+        answer(v, &read, change("g-1", Status::Modified, Some(PATCH)));
+        assert_eq!(mode(v), Mode::Changes);
+
+        // Another start is another question about the file as well.
+        v.choose("comparison-start", 2);
+        let asked = asked(v);
+        assert_eq!(asked.len(), 2);
+        for (read, known) in &asked {
+            assert_eq!(read.since, fork(Some("origin/main")));
+            assert!(known.is_none());
+        }
+        answer(
+            v,
+            &asked[0].0,
+            list_of(&committed, standing(Some("origin/main"))),
+        );
+        let opened = |v: &mut Viewer<'_>| {
+            v.click("folder-review");
+            let sent = std::iter::from_fn(|| v.sent.try_recv().ok());
+            let mut opened = sent.filter_map(|command| match command.kind() {
+                Command::OpenDiff {
+                    directory, base, ..
+                } => Some((directory.clone(), base.clone())),
+                _ => None,
+            });
+            opened.next().expect("a review")
+        };
+        let review = ("/srv".to_owned(), Some("origin/main".to_owned()));
+        assert_eq!(opened(v), review);
+
+        // The choice and the line stay when another folder is shown or the host
+        // has been away.
+        v.click("folder-changed");
+        v.click("folder-row-src");
+        assert!(v.is_shown("folder-checkout"));
+        let read = folder_read(v);
+        listed(v, read, &["a.md"]);
+        let (read, _) = question(v);
+        assert_eq!(read.since, fork(Some("origin/main")));
+        answer(v, &read, Err("revision"));
+        assert!(v.is_shown("folder-checkout"), "a failure is said");
+        v.window.update(|_, cx| {
+            v.view.update(cx, |view, _| {
+                let source = view.selected_model().unwrap().source_token();
+                let entry = view.viewers.values_mut().next().unwrap();
+                *entry = entry.renewed(source);
+                assert_eq!(entry.start, fork(Some("origin/main")));
+            })
+        });
+    });
+}
+
 #[test]
 fn a_folder_outside_a_repository_offers_no_changes() {
     with_trusted_viewer("/srv", |v| {
@@ -437,7 +538,7 @@ fn a_folder_outside_a_repository_offers_no_changes() {
         v.window.executor().advance_clock(REREAD);
         let (read, _) = question(v);
         answer(v, &read, Err("not_a_repository"));
-        assert!(!v.is_shown("folder-changed"));
+        assert!(!v.is_shown("folder-changed") && !v.is_shown("folder-checkout"));
         v.window.executor().advance_clock(Duration::from_secs(60));
         assert!(asked(v).is_empty());
     });

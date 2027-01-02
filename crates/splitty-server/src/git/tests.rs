@@ -50,8 +50,8 @@ fn listed(directory: &Path, since: Option<&Fork>) -> (Vec<(String, Status)>, Sta
     )
 }
 
-/// viewer-panes, Comparisons From A Branch (The nearest main branch, A clean
-/// branch).
+/// viewer-panes, Comparisons From A Branch (The nearest main branch, The other
+/// branch goes on, Everything is merged).
 #[test]
 fn a_branch_is_compared_with_the_main_branch_that_it_left_last() {
     let repo = Repo::new();
@@ -115,8 +115,8 @@ fn a_branch_is_compared_with_the_main_branch_that_it_left_last() {
     assert_eq!(files(&text), [("work".into(), 1, 0)]);
 }
 
-/// viewer-panes, Comparisons From A Branch (On the main branch, No main
-/// branch).
+/// viewer-panes, Comparisons From A Branch: on the main branch, without one, and
+/// before the first commit.
 #[test]
 fn without_another_branch_the_last_commit_is_the_start() {
     let repo = Repo::new();
@@ -156,6 +156,33 @@ fn without_another_branch_the_last_commit_is_the_start() {
     let (standing, _) = compared(&linked, None).unwrap();
     let (name, _, ahead, behind) = since(&standing).unwrap();
     assert_eq!((name, ahead, behind), ("trunk", 0, 0));
+}
+
+/// viewer-panes, Comparisons From A Branch (From a folder inside). Anything else
+/// stays as it is.
+#[tokio::test]
+async fn a_review_names_the_top_folder_of_its_checkout() {
+    let repo = Repo::new();
+    repo.write("src/deep/file", "1\n");
+    let linked = repo.beside("linked");
+    let path = linked.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "-b", "fix", path]);
+    std::fs::create_dir(linked.join("below")).unwrap();
+    let opened = async |directory: &Path, branch: bool| {
+        let source = serde_json::json!({"kind":"diff","directory":directory,"branch":branch});
+        let mut op = serde_json::json!({"type":"open_viewer","source":source});
+        at_top(&mut op).await;
+        PathBuf::from(op["source"]["directory"].as_str().unwrap())
+    };
+    let inside = repo.root.join("src/deep");
+    assert_eq!(opened(&inside, true).await, repo.root);
+    assert_eq!(opened(&repo.root, true).await, repo.root);
+    assert_eq!(opened(&linked.join("below"), true).await, linked);
+    assert_eq!(opened(&inside, false).await, inside);
+    let outside = repo.beside("");
+    assert_eq!(opened(&outside, true).await, outside);
+    let gone = inside.join("gone");
+    assert_eq!(opened(&gone, true).await, gone);
 }
 
 /// viewer-panes, Comparisons From A Branch: every way in which Git keeps

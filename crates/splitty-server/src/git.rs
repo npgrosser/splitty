@@ -6,9 +6,11 @@
 //! writes nothing to a repository, not even an object, and fetches nothing.
 //! Everything blocks: call it within the runtime, off its workers.
 use repository::{branch_of, Layout, Repository};
+use serde_json::Value;
 use splitty_core::mux::diff::{
     branch_name_is_valid, commit_id_is_valid, Comparison, Heading, Standing,
 };
+use splitty_core::mux::viewer_path_is_valid;
 use splitty_core::protocol::changes::{
     locate, Changed, FileChange, FolderChanges, Fork, Status, MAX_CHANGES,
 };
@@ -440,6 +442,27 @@ fn within<T>(
             .await
             .map_err(|_| Error::TimedOut)?
     })
+}
+
+/// Has an operation that opens the review of a branch name the top folder of the
+/// checkout, wherever in that it is opened. The review is about all of it, so
+/// there is one, with one set of comments.
+pub(crate) async fn at_top(op: &mut Value) {
+    let source = op.get("source").filter(|source| source["branch"] == true);
+    let directory = source.and_then(|source| source["directory"].as_str());
+    let Some(directory) = directory.filter(|path| viewer_path_is_valid(path)) else {
+        return;
+    };
+    let directory = directory.to_owned();
+    let top = tokio::task::spawn_blocking(move || {
+        let top = Layout::find(&folder(&directory).ok()?).ok()?.root;
+        (top.to_str().map(str::to_owned)).filter(|path| viewer_path_is_valid(path))
+    });
+    // What is wrong with a folder the comparison says. One that does not answer
+    // must not hold up the other operations.
+    if let Ok(Ok(Some(top))) = tokio::time::timeout(Duration::from_secs(1), top).await {
+        op["source"]["directory"] = top.into();
+    }
 }
 
 /// The patch of a comparison, which is valid, with its heading.

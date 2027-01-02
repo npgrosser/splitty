@@ -39,14 +39,7 @@ fn file(name: &str, at: u32, line: &str) -> String {
 /// Runs `run` with such a comparison, at a service that knows them.
 fn with_comparison(run: impl FnOnce(&mut Viewer)) {
     with_viewer("/w/fix", |v| {
-        v.window.update(|_, cx| {
-            v.view.update(cx, |view, _| {
-                let source = view.selected_model().unwrap().source_token().source_id();
-                let model = view.model.as_mut().unwrap();
-                model.ui_test_reviews(source);
-                model.ui_test_capabilities(source, &["branch-changes-v1"]);
-            })
-        });
+        v.announce(&["branch-changes-v1"]);
         v.change_screen(record(4, None));
         run(v)
     });
@@ -92,16 +85,6 @@ fn started(v: &mut Viewer<'_>) -> Option<String> {
     }
 }
 
-/// Chooses an entry of the menu, the first being 1.
-fn choose(v: &mut Viewer<'_>, entry: usize) {
-    v.click("comparison-start");
-    for _ in 0..entry {
-        v.window.simulate_keystrokes("down");
-    }
-    v.window.simulate_keystrokes("enter");
-    v.draw();
-}
-
 fn bounds(v: &mut Viewer<'_>, selector: &'static str) -> Bounds<Pixels> {
     v.window.debug_bounds(selector).expect(selector)
 }
@@ -128,13 +111,13 @@ fn a_comparison_of_a_branch_can_begin_elsewhere() {
         assert!(v.is_shown("comparison-branch") && v.is_shown("diff-facts"));
         sent(v);
         for (entry, base) in [(1, None), (2, Some("origin/main")), (3, Some("HEAD"))] {
-            choose(v, entry);
+            v.choose("comparison-start", entry);
             assert_eq!(started(v).as_deref(), base);
         }
 
         // The list asks for the branches and worktrees of the folder.
         let list = |v: &mut Viewer<'_>, typed: &str| {
-            choose(v, 4);
+            v.choose("comparison-start", 4);
             let asked = <[Sent; 1]>::try_from(sent(v));
             let Ok([Sent::Asked(CheckoutQuestion::Choices { directory, reply })]) = asked else {
                 panic!("{asked:?}");
@@ -178,7 +161,7 @@ fn a_comparison_of_a_branch_can_begin_elsewhere() {
             json!({"id": "w1", "title": "claude"});
         v.change_screen(awaited);
         sent(v);
-        choose(v, 1);
+        v.choose("comparison-start", 1);
         assert!(sent(v).is_empty());
     });
 }
@@ -275,17 +258,11 @@ fn the_files_are_beside_the_patch_where_there_is_room() {
 #[test]
 fn without_the_capability_a_comparison_is_only_shown() {
     with_comparison(|v| {
-        v.window.update(|_, cx| {
-            v.view.update(cx, |view, _| {
-                let source = view.selected_model().unwrap().source_token().source_id();
-                let model = view.model.as_mut().unwrap();
-                model.ui_test_capabilities(source, &["viewer-diffs-v1"]);
-            })
-        });
+        v.announce(&["viewer-diffs-v1"]);
         v.arrive("1", &heading(Some((0, 0))));
         assert!(!v.is_shown("comparison-other-0"));
         sent(v);
-        choose(v, 1);
+        v.choose("comparison-start", 1);
         assert!(sent(v).is_empty());
     });
 }

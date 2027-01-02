@@ -860,7 +860,8 @@ pub(crate) struct MuxOpRequest {
     op: Value,
 }
 
-pub(crate) async fn post_mux_op(state: &ServiceState, req: MuxOpRequest) -> Reply {
+pub(crate) async fn post_mux_op(state: &ServiceState, mut req: MuxOpRequest) -> Reply {
+    crate::git::at_top(&mut req.op).await;
     let _publication = state.client_state.effect_runner.publication.lock().await;
     if let Some(
         op @ ("set_scratchpad" | "set_comparison" | "put_annotations" | "remove_annotations"

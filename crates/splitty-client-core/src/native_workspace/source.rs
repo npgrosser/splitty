@@ -4310,25 +4310,18 @@ mod tests {
         let repository = path.join("repository");
         std::fs::create_dir(&repository).unwrap();
         std::fs::write(repository.join("tracked"), b"one\n").unwrap();
-        for args in [
-            &["init", "-q"][..],
-            &["add", "."],
-            &[
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "-qm",
-                "base",
-            ],
-        ] {
+        let git = |args: &[&str]| {
             let mut git = std::process::Command::new("git");
             git.env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .current_dir(&repository);
+                .current_dir(&repository)
+                .args(["-c", "user.name=test"])
+                .args(["-c", "user.email=test@example.invalid"]);
             assert!(git.args(args).status().unwrap().success());
-        }
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
         std::fs::write(repository.join("tracked"), b"two\n").unwrap();
         let target = |name: Option<&str>| Browse {
             directory: repository.to_str().unwrap().into(),
@@ -4407,6 +4400,38 @@ mod tests {
                 ..
             }]
         ));
+
+        // They can begin where the branch did, which the local service has to
+        // know as well.
+        git(&["checkout", "-q", "-b", "fix"]);
+        git(&["commit", "-qam", "edit"]);
+        let local = shown.window.local_source().source_token().source_id();
+        shown
+            .window
+            .ui_test_capabilities(local, &["branch-changes-v1"]);
+        let mut since = ChangesRead::new(Some(target(None)), None);
+        since.since = Some(changes::Fork::default());
+        for (read, committed) in [(ChangesRead::new(Some(target(None)), None), 0), (since, 1)] {
+            let is_since = read.since.is_some();
+            let question = CommandKind::ReadChanges {
+                pane: anchor.clone(),
+                read,
+                if_version: None,
+            };
+            send(&mut shown, question);
+            let answer = answers(&mut shown, 1).await.remove(0);
+            let ViewerContent::Changes {
+                result: Ok(ChangesData::Folder(list)),
+                ..
+            } = answer
+            else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(list.entries.len(), committed);
+            assert_eq!(list.standing.branch.as_deref(), Some("fix"));
+            let begun = list.standing.since.as_ref();
+            assert_eq!(begun.is_some_and(|it| it.name == "main"), is_since);
+        }
 
         // Engine replies and a new listing can arrive in either order.
         assert!(shown.window.source(id).unwrap().ranges_supported());

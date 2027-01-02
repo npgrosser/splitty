@@ -241,7 +241,8 @@ impl MuxHandler {
         }
     }
 
-    async fn handle_op(&self, msg: MuxOpMsg) {
+    async fn handle_op(&self, mut msg: MuxOpMsg) {
+        crate::git::at_top(&mut msg.op).await;
         let _publication = self.effect_runner.publication.lock().await;
         let screen_id = ScreenId::from(msg.screen_id.as_str());
 

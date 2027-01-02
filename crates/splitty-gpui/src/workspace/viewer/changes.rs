@@ -1,15 +1,16 @@
 //! What the shown file, or the files of the shown folder, changed since the
-//! last commit. The service compares; the window asks beside the reads of the
-//! document and marks the lines, the folder's rows and the third view.
+//! last commit or, in a folder, since the branch began. The service compares;
+//! the window asks beside the reads of the document and marks the lines, the
+//! folder's rows and the third view.
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use splitty_client_core::document::{
-    changes::{locate, FolderChanges, Mark, Status},
+    changes::{locate, FolderChanges, Fork, Mark, Status},
     folders::Listing,
     Browse, ChangesRead,
 };
 use splitty_client_core::native_workspace::ChangesData;
-use splitty_client_core::workspace::diff::{File as PatchFile, Numbers};
+use splitty_client_core::workspace::diff::{File as PatchFile, Numbers, Standing};
 
 /// How often a shown file is compared again. The service answers from the
 /// file's and the repository's metadata unless one of them has changed.
@@ -102,11 +103,12 @@ struct Pending {
     document: Option<String>,
 }
 
-/// The shown file against the last commit.
+/// The shown file against the last commit, or against where its branch began.
 #[derive(Default)]
 pub(super) struct FileChanges {
     /// The file that the rest is about.
     path: String,
+    since: Option<Fork>,
     pending: Option<Pending>,
     /// The version of the document that the answer is about, and when it came.
     settled: Option<(Option<String>, Instant)>,
@@ -173,13 +175,15 @@ impl FileChanges {
     fn due(
         &mut self,
         path: &str,
+        since: Option<&Fork>,
         document: Option<&str>,
         follows: bool,
         now: Instant,
     ) -> Option<Option<String>> {
-        if self.path != path {
+        if self.path != path || self.since.as_ref() != since {
             self.reset();
             self.path = path.to_owned();
+            self.since = since.cloned();
         }
         if self.pending.as_ref().is_some_and(|pending| {
             pending.document.as_deref() == document
@@ -223,9 +227,9 @@ impl FileChanges {
                 return true;
             }
             other => {
-                let path = std::mem::take(&mut self.path);
+                let of = (std::mem::take(&mut self.path), self.since.take());
                 self.reset();
-                self.path = path;
+                (self.path, self.since) = of;
                 self.settled = Some(settled);
                 self.outside = matches!(&other, Err(code) if code == "not_a_repository");
                 self.error = (!self.outside).then(|| reason(other.err().as_deref()));
@@ -261,6 +265,8 @@ impl FileChanges {
 fn reason(code: Option<&str>) -> &'static str {
     match code {
         Some("git_timeout") => "Git took longer than ten seconds.",
+        Some("no_common_commit") => "Both branches have no commit in common here.",
+        Some("revision") => "The other branch does not exist here.",
         Some("not_found") => "The file is neither here nor in the last commit.",
         _ => "Git could not compare this. Check that Git is installed on this machine.",
     }
@@ -300,6 +306,11 @@ impl ChangedFiles {
     /// None outside a repository and while nothing is known.
     pub(super) fn count(&self) -> Option<usize> {
         self.list.as_ref().map(|list| list.entries.len())
+    }
+
+    /// Where the checkout stands, and what the marks compare with.
+    pub(super) fn standing(&self) -> Option<&Standing> {
+        self.list.as_ref().map(|list| &list.standing)
     }
 
     pub(super) fn is_partial(&self) -> bool {
@@ -368,6 +379,15 @@ impl ViewerPane {
         self.show_source || self.shows_changes() || self.awaits_changes()
     }
 
+    /// What the changes in view began with, as words after "changed".
+    pub(super) fn since(&self) -> String {
+        let standing = self.standing.as_ref();
+        match standing.and_then(|standing| standing.since.as_ref()) {
+            Some(fork) => format!("since this branch left {}", fork.name),
+            None => "since the last commit".into(),
+        }
+    }
+
     /// Whether what the pane shows is compared with the last commit: the text
     /// of a file as it is, or a file that is deleted. Nobody waits for the
     /// changes of anything else.
@@ -399,6 +419,10 @@ impl ViewerPane {
         };
         if let Some(folder) = self.folder.as_mut().filter(|f| f.changed.is_asked(id)) {
             folder.take_changes(result, now, cx);
+            // What was heard last stays until there is an answer.
+            if folder.changed.is_read() {
+                self.standing = folder.changed.standing().cloned();
+            }
             return true;
         }
         let has_moved_on = matches!(&result, Err(code) if code == "changed");
@@ -430,6 +454,7 @@ impl Workspace {
         let supported = self
             .model_for_source(key.source_id())
             .is_some_and(|model| model.changes_supported());
+        let has_forks = self.compares_branches(key);
         let now = cx.background_executor().now();
         // The record can name another file already than the one shown.
         let named = self
@@ -443,6 +468,9 @@ impl Workspace {
             entry.show_changes = false;
             return;
         }
+        // A host that is back can have another service than before.
+        let since = entry.start.clone();
+        let since = since.filter(|_| has_forks && entry.folder.is_some());
         let mut questions = Vec::new();
         let mut file = None;
         if let Some(folder) = &mut entry.folder {
@@ -464,7 +492,8 @@ impl Workspace {
                     directory,
                     name: None,
                 };
-                let read = ChangesRead::new(Some(target), None);
+                let mut read = ChangesRead::new(Some(target), None);
+                read.since = since.clone();
                 changed.wanted = false;
                 changed.pending = Some((read.id, now));
                 questions.push((read, None));
@@ -484,9 +513,11 @@ impl Workspace {
             // Until the text is that of the file, there is nothing to compare.
             let path = path.filter(|path| deleted || entry.name.as_ref() == Some(path));
             if let Some(path) = path {
-                let due = entry.changes.due(&path, version.as_deref(), follows, now);
+                let document = version.as_deref();
+                let due = (entry.changes).due(&path, since.as_ref(), document, follows, now);
                 if let Some(known) = due {
-                    let read = ChangesRead::new(target, version.clone());
+                    let mut read = ChangesRead::new(target, version.clone());
+                    read.since = since;
                     entry.changes.pending = Some(Pending {
                         id: read.id,
                         sent: now,
@@ -609,16 +640,18 @@ impl Workspace {
             _ => bar.w(chrome_rems(3.)).h_full(),
         };
         let says = match change {
-            LineChange::Added => "Added since the last commit",
-            LineChange::Modified => "Changed since the last commit",
-            _ => "Lines removed since the last commit",
+            LineChange::Added => "Added",
+            LineChange::Modified => "Changed",
+            _ => "Lines removed",
         };
+        let since = self.viewers.get(key).map(ViewerPane::since);
+        let says = format!("{says} {}", since.unwrap_or_default());
         let key = key.clone();
         strip
             .id(("viewer-change", index))
             .debug_selector(move || format!("viewer-change-{index}"))
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(says).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.show_change(&key, row, window, cx);
             }))
@@ -626,9 +659,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The views of a document to choose from, and how the file compares with
-    /// the last commit. `front` names the view beside the source, if there is
-    /// one.
+    /// The views of a document to choose from, and how the file compares.
+    /// `front` names the view beside the source, if there is one.
     pub(super) fn mode_controls(
         &self,
         key: &PaneKey,
@@ -666,6 +698,7 @@ impl Workspace {
                     this.viewer_set_mode(&key, view, window, cx)
                 }))
         };
+        let since = entry.since();
         let deleted = file.is_some_and(|file| file.status == Some(Status::Deleted));
         let views = (!deleted && (front.is_some() || patch.is_some())).then(|| {
             // Without a rendering the source is the document's only view. The
@@ -688,6 +721,7 @@ impl Workspace {
                 .child(segment("viewer-mode-source", source, is_source).child("Source"))
                 .children(patch.map(|patch| {
                     let (added, removed) = patch.view.counts();
+                    let since = since.clone();
                     segment("viewer-mode-changes", Mode::Changes, mode == Mode::Changes)
                         .child("Diff")
                         .child(
@@ -700,33 +734,27 @@ impl Workspace {
                                 .text_color(rgb(colors.danger))
                                 .child(format!("−{removed}")),
                         )
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Changes since the last commit").build(window, cx)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("Changes {since}")).build(window, cx)
                         })
                 }))
         });
         let chip = file.and_then(|file| {
             let (label, color, says) = match (file.status, file.error) {
-                (_, Some(error)) => ("No comparison", colors.muted, error),
-                (Some(Status::New), _) => (
-                    "New file",
-                    colors.success,
-                    "This file is not in the last commit",
-                ),
-                (Some(Status::Deleted), _) => (
-                    "Deleted",
-                    colors.danger,
-                    "This file is in the last commit only",
-                ),
+                (_, Some(error)) => ("No comparison", colors.muted, error.to_owned()),
+                (Some(Status::New), _) => ("New file", colors.success, format!("Added {since}")),
+                (Some(Status::Deleted), _) => {
+                    ("Deleted", colors.danger, format!("Deleted {since}"))
+                }
                 (Some(Status::Conflicted), _) => (
                     "Conflict",
                     colors.warning,
-                    "A merge has left conflicts in this file",
+                    "A merge has left conflicts in this file".into(),
                 ),
                 (Some(Status::Modified), _) if patch.is_none() => (
                     "Modified",
                     colors.accent,
-                    "The changes are too large to show",
+                    "The changes are too large to show".into(),
                 ),
                 _ => return None,
             };
@@ -737,7 +765,7 @@ impl Workspace {
                     .flex_none()
                     .text_color(rgb(color))
                     .child(label)
-                    .tooltip(move |window, cx| Tooltip::new(says).build(window, cx)),
+                    .tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx)),
             )
         });
         if views.is_none() && chip.is_none() {

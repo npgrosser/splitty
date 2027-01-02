@@ -66,24 +66,25 @@ impl Workspace {
             .filter(|_| folder.only_changed)
             .or(folder.error);
         let compares = folder.listing.is_none() || !folder.changed.is_read();
-        let idle = if folder.only_changed && compares {
-            "Comparing with the last commit…"
+        let idle: SharedString = if folder.only_changed && compares {
+            "Looking for changes…".into()
         } else if folder.pending.is_some() && folder.listing.is_none() {
-            "Reading folder…"
+            "Reading folder…".into()
         } else if folder.filter.is_some() {
-            "No matching files"
+            "No matching files".into()
         } else if folder.only_changed && folder.changed.count().is_none() {
-            "This folder is in no Git repository"
+            "This folder is in no Git repository".into()
         } else if folder.only_changed {
-            "No changes since the last commit"
+            let since = self.viewers.get(key).map(ViewerPane::since);
+            format!("No changes {}", since.unwrap_or_default()).into()
         } else if folder
             .listing
             .as_ref()
             .is_some_and(|list| !list.entries.is_empty())
         {
-            "All items are hidden"
+            "All items are hidden".into()
         } else {
-            "Empty folder"
+            "Empty folder".into()
         };
         let weak = cx.weak_entity();
         let pane = key.clone();
@@ -107,7 +108,7 @@ impl Workspace {
             return area
                 .p_3()
                 .text_color(rgb(colors.secondary))
-                .child(error.unwrap_or(idle))
+                .child(error.map_or(idle, Into::into))
                 .into_any_element();
         }
         let list = uniform_list(

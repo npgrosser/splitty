@@ -1,11 +1,13 @@
 //! What a branch is compared with: how a pane says it, and the ways to compare
-//! with something else. A comparison pane starts at another place by changing
-//! its record, which all windows then show.
+//! with something else. A review begins elsewhere by changing its record, which
+//! all windows then show. The marks of a folder belong to the pane in this
+//! window.
 use super::*;
 use crate::workspace::palette::{PaletteCommand, PaletteEntry, PaletteList};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use splitty_client_core::document::changes::Fork;
 use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
-use splitty_client_core::workspace::diff::{Comparison, Heading, Standing, LAST_COMMIT};
+use splitty_client_core::workspace::diff::{Heading, Standing, LAST_COMMIT};
 
 /// What the user has a pane compare with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub(in crate::workspace) struct Starts {
     key: PaneKey,
     /// The branch that is checked out. It is nothing to compare with.
     branch: Option<String>,
+    is_review: bool,
     found: Option<Result<Choices, String>>,
     _answer: Task<()>,
 }
@@ -40,7 +43,8 @@ impl Starts {
             return Vec::new();
         };
         let start = |start| PaletteCommand::Start(self.key.clone(), start);
-        let worktrees = found.worktrees.iter().map(|worktree| PaletteEntry {
+        let worktrees = found.worktrees.iter().filter(|_| self.is_review);
+        let worktrees = worktrees.map(|worktree| PaletteEntry {
             label: worktree
                 .branch
                 .clone()
@@ -61,6 +65,19 @@ impl Starts {
     }
 }
 
+/// What a pane compares.
+struct Compared {
+    screen: String,
+    source: SourceToken,
+    directory: String,
+    /// What the changes of the branch begin with, as its comparison names it.
+    /// None for a comparison of something else.
+    base: Option<Option<String>>,
+    /// What the changes in view say about that.
+    standing: Option<Standing>,
+    is_review: bool,
+}
+
 fn commits(count: u32) -> String {
     match count {
         1 => "1 commit".into(),
@@ -68,10 +85,10 @@ fn commits(count: u32) -> String {
     }
 }
 
-/// What a comparison begins with. Until it has been read only its record says
+/// What a comparison begins with. Until it has been read only its `base` says
 /// so.
-fn start_name(comparison: &Comparison, standing: Option<&Standing>) -> String {
-    let since = match (standing, comparison.base.as_deref()) {
+fn start_name(base: Option<&str>, standing: Option<&Standing>) -> String {
+    let since = match (standing, base) {
         (Some(standing), _) => standing.since.as_ref().map(|since| since.name.as_str()),
         (None, Some(LAST_COMMIT)) => None,
         (None, Some(base)) => Some(base),
@@ -94,6 +111,21 @@ fn start_details(standing: &Standing) -> String {
         0 => format!("What is not committed, {begun}"),
         ahead => format!("{} and what is not committed, {begun}", commits(ahead)),
     }
+}
+
+/// The branch that is checked out, with its sign.
+fn branch_label(standing: &Standing) -> [AnyElement; 2] {
+    let name = standing.branch.as_deref().unwrap_or("No branch");
+    let sign = Icon::new(IconName::GitBranch).flex_none();
+    let name = div()
+        .debug_selector(|| "comparison-branch".into())
+        .min_w_0()
+        .truncate()
+        .child(name.to_owned());
+    [
+        sign.size(chrome_rems(12.)).into_any_element(),
+        name.into_any_element(),
+    ]
 }
 
 /// How far both branches have gone since, and what has no room in the list.
@@ -119,6 +151,8 @@ struct StartMenu {
     /// The one that counts, if it is one of a branch.
     current: Option<Option<String>>,
     others: Vec<String>,
+    /// A review can be one of another worktree as well.
+    is_review: bool,
 }
 
 impl StartMenu {
@@ -135,10 +169,13 @@ impl StartMenu {
                 })
         };
         let (owner, key) = (self.owner.clone(), self.key.clone());
-        let pick =
-            PopupMenuItem::new("Other Branch or Worktree…").on_click(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| this.pick_start(&key, window, cx));
-            });
+        let pick = match self.is_review {
+            true => "Other Branch or Worktree…",
+            false => "Other Branch…",
+        };
+        let pick = PopupMenuItem::new(pick).on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |this, cx| this.pick_start(&key, window, cx));
+        });
         let menu = menu.item(entry("Whole Branch".into(), None));
         let others = self.others.iter().chain(named);
         others
@@ -155,70 +192,167 @@ impl StartMenu {
 }
 
 impl Workspace {
-    fn compares_branches(&self, key: &PaneKey) -> bool {
+    pub(super) fn compares_branches(&self, key: &PaneKey) -> bool {
         let model = self.model.as_ref();
         model.is_some_and(|model| model.compares_branches(key.source_id()))
     }
 
-    /// The branch that a comparison pane shows, and what it compares with.
-    /// `name` is the pane's title, for a comparison of something else.
+    fn compared(&self, key: &PaneKey) -> Option<Compared> {
+        let (screen, source, record) = self.viewer_record(key)?;
+        let entry = self.viewers.get(key);
+        let (directory, base, standing, is_review) = match record.source.comparison() {
+            Some(comparison) => {
+                let view = entry.and_then(|entry| entry.diff.as_ref());
+                let standing = view.map(|view| view.heading.standing.clone());
+                let base = comparison.branch.then(|| comparison.base.clone());
+                let standing = standing.filter(|_| comparison.branch);
+                (comparison.directory.clone(), base, standing, true)
+            }
+            None => {
+                let entry = entry?;
+                let folder = entry.folder.as_ref()?;
+                let base = match &entry.start {
+                    Some(fork) => fork.base.clone(),
+                    None => Some(LAST_COMMIT.to_owned()),
+                };
+                let directory = folder.directory().to_owned();
+                // After a failure only the choice says what was compared.
+                let standing = entry.standing.clone();
+                let standing = standing.filter(|_| folder.changed.error.is_none());
+                (directory, Some(base), standing, false)
+            }
+        };
+        Some(Compared {
+            screen,
+            source,
+            directory,
+            base,
+            standing,
+            is_review,
+        })
+    }
+
+    /// The branch that a review shows, and what it compares with. `name` is the
+    /// pane's title, for a comparison of something else.
     pub(super) fn comparison_label(
         &self,
         key: &PaneKey,
-        comparison: &Comparison,
         name: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let view = self.viewers.get(key).and_then(|entry| entry.diff.as_ref());
-        let standing = view.map(|view| &view.heading.standing);
-        let standing = standing.filter(|_| comparison.branch);
-        let branch = standing.and_then(|standing| standing.branch.as_deref());
-        let text = match standing {
-            Some(_) => branch.unwrap_or("No branch").to_owned(),
-            None => super::super::hosts::display(name),
-        };
-        div()
+        let compared = self.compared(key);
+        let standing = compared.as_ref().and_then(|it| it.standing.as_ref());
+        let label = div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(chrome_rems(4.))
-            .when(standing.is_some(), |label| {
-                label.child(
-                    Icon::new(IconName::GitBranch)
-                        .flex_none()
-                        .size(chrome_rems(12.)),
-                )
-            })
-            .child(
+            .gap(chrome_rems(4.));
+        let label = match standing {
+            Some(standing) => label.children(branch_label(standing)),
+            None => label.child(
                 div()
-                    .id(SharedString::from(format!("comparison-branch-{key}")))
-                    .debug_selector(|| "comparison-branch".into())
                     .min_w_0()
                     .truncate()
-                    .child(text),
-            )
-            .children(self.start_button(key, comparison, standing, cx))
-            .into_any_element()
+                    .child(super::super::hosts::display(name)),
+            ),
+        };
+        let start =
+            compared.and_then(|compared| self.start_button(key, compared, Anchor::TopLeft, cx));
+        label.children(start).into_any_element()
+    }
+
+    /// The last line of an explorer in a repository: the branch there, what the
+    /// marks compare with, and the way to the review.
+    pub(super) fn checkout_line(
+        &self,
+        key: &PaneKey,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let entry = self.viewers.get(key)?;
+        let changed = &entry.folder.as_ref()?.changed;
+        // Outside a repository there is nothing to say.
+        let is_known = entry.standing.is_some() || changed.error.is_some();
+        let compared = self
+            .compared(key)
+            .filter(|_| is_known && self.compares_branches(key))?;
+        let says = match (changed.error, changed.count()) {
+            (Some(error), _) => Some(error.to_owned()),
+            (None, count) => count.map(|count| match count {
+                0 => "No changed files".into(),
+                1 => "1 changed file".into(),
+                _ => format!("{count} changed files"),
+            }),
+        };
+        let colors = &self.appearance;
+        let branch = compared.standing.as_ref().map(branch_label);
+        let review = key.clone();
+        let line = div()
+            .debug_selector(|| "folder-checkout".into())
+            .flex()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .h(chrome_rems(28.))
+            .gap_1()
+            .px_2()
+            .overflow_hidden()
+            .bg(colors.surface_bg())
+            .text_size(chrome_rems(11.))
+            .text_color(rgb(colors.secondary))
+            .edged_subtle(colors, Relief::Etched, Sides::TOP)
+            .children(branch.into_iter().flatten())
+            .children(self.start_button(key, compared, Anchor::BottomLeft, cx))
+            .child(div().flex_1().min_w_0().truncate().children(says))
+            .child(
+                Button::new(SharedString::from(format!("folder-review-{key}")))
+                    .debug_selector(|| "folder-review".into())
+                    .flex_none()
+                    .xsmall()
+                    .ghost()
+                    .label("Review")
+                    .tooltip("Review what this branch has changed")
+                    .on_click(cx.listener(move |this, _, _, cx| this.review_of(&review, cx))),
+            );
+        Some(line.into_any_element())
+    }
+
+    /// Opens the review of the branch in a folder pane, from where its marks
+    /// begin if that is another branch.
+    fn review_of(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
+        let Some(compared) = self.compared(key) else {
+            return;
+        };
+        let base = compared.base.flatten();
+        let review = Command::OpenDiff {
+            screen: compared.screen,
+            pane: key.pane_id().to_owned(),
+            directory: compared.directory,
+            base: base.filter(|base| base != LAST_COMMIT),
+        };
+        self.presence.wrote();
+        self.send_captured(compared.source, review, cx);
     }
 
     /// Says what the comparison begins with, and leads to other beginnings.
     fn start_button(
         &self,
         key: &PaneKey,
-        comparison: &Comparison,
-        standing: Option<&Standing>,
+        compared: Compared,
+        anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let can_change = self.compares_branches(key);
-        if !can_change && !comparison.branch {
+        if !can_change && compared.base.is_none() {
             return None;
         }
         // A process waits for the verdict on what it has shown.
         let is_awaited = self.viewer_wait(key).is_some();
-        let label = match comparison.branch {
-            true => start_name(comparison, standing),
-            false => "Compare".into(),
+        let standing = compared.standing.as_ref();
+        let label = match &compared.base {
+            Some(base) => start_name(base.as_deref(), standing),
+            None => "Compare".into(),
         };
         let button = Button::new(SharedString::from(format!("comparison-start-{key}")))
             .debug_selector(|| "comparison-start".into())
@@ -226,25 +360,27 @@ impl Workspace {
             .xsmall()
             .ghost()
             .label(label);
+        let details = standing.map(start_details);
         if !can_change || is_awaited {
             let reason = match is_awaited {
                 true => "A review of this comparison is awaited".to_owned(),
-                false => standing.map(start_details).unwrap_or_default(),
+                false => details.unwrap_or_default(),
             };
             return Some(button.disabled(true).tooltip(reason).into_any_element());
         }
+        let others = standing.map(|standing| standing.others.clone());
         let menu = StartMenu {
             owner: cx.weak_entity(),
             key: key.clone(),
-            current: comparison.branch.then(|| comparison.base.clone()),
-            others: standing.map_or_else(Vec::new, |standing| standing.others.clone()),
+            others: others.unwrap_or_default(),
+            current: compared.base,
+            is_review: compared.is_review,
         };
-        let details = standing.map(start_details);
         Some(
             button
                 .dropdown_caret(true)
                 .when_some(details, |button, details| button.tooltip(details))
-                .dropdown_menu(move |list, _, _| menu.build(list))
+                .dropdown_menu_with_anchor(anchor, move |list, _, _| menu.build(list))
                 .into_any_element(),
         )
     }
@@ -256,12 +392,15 @@ impl Workspace {
         start: Start,
         cx: &mut Context<Self>,
     ) {
-        let Some((screen, source, _)) = self.viewer_record(key) else {
+        let Some(compared) = self.compared(key) else {
             return;
         };
-        let pane = key.pane_id().to_owned();
+        let (screen, pane) = (compared.screen, key.pane_id().to_owned());
         let command = match start {
-            Start::Branch(base) => Command::SetComparison { screen, pane, base },
+            Start::Branch(base) if compared.is_review => {
+                Command::SetComparison { screen, pane, base }
+            }
+            Start::Branch(base) => return self.mark_since(key, base, cx),
             Start::Worktree(directory) => Command::OpenDiff {
                 screen,
                 pane,
@@ -270,24 +409,33 @@ impl Workspace {
             },
         };
         self.presence.wrote();
-        self.send_captured(source, command, cx);
+        self.send_captured(compared.source, command, cx);
     }
 
-    /// Lists the branches and the other worktrees of a pane's repository.
+    /// Has the marks of a folder, and of the file open in it, begin elsewhere.
+    fn mark_since(&mut self, key: &PaneKey, base: Option<String>, cx: &mut Context<Self>) {
+        if let Some(entry) = self.viewers.get_mut(key) {
+            let is_fork = base.as_deref() != Some(LAST_COMMIT);
+            entry.start = is_fork.then_some(Fork { base });
+            if let Some(folder) = &mut entry.folder {
+                folder.changed.want();
+            }
+        }
+        self.sync_viewers(cx);
+        cx.notify();
+    }
+
+    /// Lists the branches, and for a review the other worktrees, of the
+    /// repository that a pane shows.
     fn pick_start(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, source, record)) = self.viewer_record(key) else {
-            return;
-        };
-        let Some(comparison) = record.source.comparison() else {
+        let Some(compared) = self.compared(key) else {
             return;
         };
         let (reply, mut answer) = mpsc::channel(1);
         let question = CheckoutQuestion::Choices {
-            directory: comparison.directory.clone(),
+            directory: compared.directory,
             reply,
         };
-        let view = self.viewers.get(key).and_then(|entry| entry.diff.as_ref());
-        let branch = view.and_then(|view| view.heading.standing.branch.clone());
         let waiting = cx.spawn(async move |this, cx| {
             let found = answer.recv().await;
             let found = found.unwrap_or_else(|| Err("not_sent".into()));
@@ -300,11 +448,12 @@ impl Workspace {
         });
         let starts = Starts {
             key: key.clone(),
-            branch,
+            branch: compared.standing.and_then(|standing| standing.branch),
+            is_review: compared.is_review,
             found: None,
             _answer: waiting,
         };
-        self.send_captured(source, Command::AskCheckout(question), cx);
+        self.send_captured(compared.source, Command::AskCheckout(question), cx);
         self.open_palette(PaletteList::Starts(starts), window, cx);
     }
 
@@ -316,9 +465,8 @@ impl Workspace {
         heading: &Heading,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let record = self.viewer_record(key).map(|(_, _, record)| record);
-        let comparison = record.as_ref().and_then(|it| it.source.comparison());
-        let of_branch = comparison.is_some_and(|comparison| comparison.branch);
+        let compared = self.compared(key);
+        let of_branch = compared.is_some_and(|compared| compared.base.is_some());
         let standing = &heading.standing;
         let says = match &standing.since {
             _ if !of_branch => "No changes to show".into(),
@@ -353,10 +501,10 @@ impl Workspace {
     pub(super) fn instead_of_branch(
         &self,
         key: &PaneKey,
-        comparison: &Comparison,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let is_of_other = comparison.branch && comparison.base.as_deref() != Some(LAST_COMMIT);
+        let base = self.compared(key).filter(|it| it.is_review)?.base?;
+        let is_of_other = base.as_deref() != Some(LAST_COMMIT);
         let can_change = self.compares_branches(key) && self.viewer_wait(key).is_none();
         (is_of_other && can_change).then(|| {
             let key = key.clone();
@@ -375,17 +523,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{facts, start_details, start_name, Comparison, Heading, Standing};
+    use super::{facts, start_details, start_name, Heading, Standing};
     use splitty_client_core::workspace::diff::Since;
 
     #[test]
     fn a_comparison_says_what_it_begins_with() {
-        let of = |base: Option<&str>| Comparison {
-            directory: "/w".into(),
-            base: base.map(Into::into),
-            branch: true,
-            ..Default::default()
-        };
         let standing = |ahead, behind| Standing {
             branch: Some("fix".into()),
             since: Some(Since {
@@ -402,12 +544,12 @@ mod tests {
             (Some("develop"), "since develop"),
             (Some("HEAD"), "since the last commit"),
         ] {
-            assert_eq!(start_name(&of(base), None), says);
+            assert_eq!(start_name(base, None), says);
         }
         let begun = standing(1, 0);
-        assert_eq!(start_name(&of(None), Some(&begun)), "since main");
+        assert_eq!(start_name(None, Some(&begun)), "since main");
         // On the main branch itself.
-        let whole = start_name(&of(None), Some(&Standing::default()));
+        let whole = start_name(None, Some(&Standing::default()));
         assert_eq!(whole, "since the last commit");
         assert_eq!(
             start_details(&begun),

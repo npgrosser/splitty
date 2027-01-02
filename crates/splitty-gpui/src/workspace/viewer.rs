@@ -30,8 +30,9 @@ use changes::Mode;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::menu::ContextMenuExt as _;
 pub(super) use page::{allow_pages_through, PagePane};
+use splitty_client_core::document::changes::Fork;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
-use splitty_client_core::workspace::ViewerSource;
+use splitty_client_core::workspace::{diff::Standing, ViewerSource};
 
 /// How often a shown file is asked whether it changed.
 const REREAD: Duration = Duration::from_secs(2);
@@ -74,6 +75,10 @@ pub(super) struct ViewerPane {
     diff: Option<diff::View>,
     seen: diff::Seen,
     changes: changes::FileChanges,
+    /// What the marks of a folder begin with, if it is not the last commit.
+    start: Option<Fork>,
+    /// Where the checkout of the shown folder stands, as last heard.
+    standing: Option<Standing>,
     /// The user prefers to see what has changed, where something has.
     show_changes: bool,
     assets: trust::Assets,
@@ -173,6 +178,15 @@ impl ViewerPane {
         self.answering = None;
     }
 
+    /// The pane with its document still to be read. What the user has chosen
+    /// for its marks stays.
+    fn renewed(&mut self, source: SourceToken) -> Self {
+        Self {
+            start: self.start.take(),
+            ..Self::new(source)
+        }
+    }
+
     fn new(source: SourceToken) -> Self {
         Self {
             source,
@@ -186,6 +200,8 @@ impl ViewerPane {
             diff: None,
             seen: Default::default(),
             changes: Default::default(),
+            start: None,
+            standing: None,
             show_changes: false,
             assets: Default::default(),
             trust_folder: None,
@@ -618,7 +634,7 @@ impl Workspace {
                         let running = folder.transfers_cut_off();
                         cut_off.extend(running.map(|title| (now, title)));
                         entry.pictures.forget(cx);
-                        *entry = ViewerPane::new(now);
+                        *entry = entry.renewed(now);
                     } else {
                         entry.rejoin(now);
                     }
@@ -657,7 +673,7 @@ impl Workspace {
                 .or_insert_with(|| ViewerPane::new(source));
             if entry.folder.is_some() && (revision != entry.revision || others.is_some()) {
                 entry.pictures.forget(cx);
-                *entry = ViewerPane::new(source);
+                *entry = entry.renewed(source);
             }
             if let Some(folder) = entry.folder.as_mut() {
                 if visible {
@@ -930,7 +946,7 @@ impl Workspace {
                     entry.pictures.forget(cx);
                     let pictures = std::mem::take(&mut entry.pictures);
                     let revision = entry.revision;
-                    *entry = ViewerPane::new(update.source);
+                    *entry = entry.renewed(update.source);
                     entry.pictures = pictures;
                     entry.revision = revision;
                     entry.folder = Some(Box::new(folder::Folder::new(&file.name)));
@@ -1298,7 +1314,7 @@ impl Workspace {
         let entry = self.viewers.get(&key);
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
         let file = matches!(source, Some(ViewerSource::File { .. }));
-        let comparison = source.as_ref().and_then(ViewerSource::comparison).cloned();
+        let compares = source.as_ref().is_some_and(|it| it.comparison().is_some());
         let name = source
             .map(|source| describe(&source, in_view).name)
             .unwrap_or_default();
@@ -1329,12 +1345,12 @@ impl Workspace {
             .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
             .text_size(chrome_rems(11.))
             .text_color(rgb(colors.muted))
-            .child(match &comparison {
-                Some(comparison) => self.comparison_label(&key, comparison, &name, cx),
-                None => self.path_label(&key, name, file, cx),
+            .child(match compares {
+                true => self.comparison_label(&key, &name, cx),
+                false => self.path_label(&key, name, file, cx),
             });
         header = header
-            .when(comparison.is_some(), |bar| {
+            .when(compares, |bar| {
                 let key = key.clone();
                 bar.child(
                     Button::new(SharedString::from(format!("refresh-{key}")))
@@ -1438,9 +1454,7 @@ impl Workspace {
                                 })),
                         )
                         .children(
-                            comparison
-                                .as_ref()
-                                .and_then(|it| self.instead_of_branch(&key, it, cx))
+                            self.instead_of_branch(&key, cx)
                                 .map(|instead| instead.m(chrome_rems(14.))),
                         )
                         .into_any_element()
@@ -1613,7 +1627,15 @@ impl Workspace {
         };
         if let Some(entry) = entry {
             if let Some(folder) = &entry.folder {
-                return self.render_folder(&key, folder, front, body, cx);
+                let folder = self.render_folder(&key, folder, front, body, cx);
+                return div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(folder))
+                    .children(self.checkout_line(&key, cx))
+                    .into_any_element();
             }
         }
         div()

@@ -5,7 +5,7 @@ A server SHALL announce `branch-changes-v1` for a comparison with `branch`, alon
 
 Without `base` the server SHALL choose among the main branches of the repository. These are the branch that `refs/remotes/origin/HEAD` names, local and of `origin`. Where neither exists they are `main` and `master`, local and of `origin`, and where none of those exists, in a linked worktree the branch of the main checkout. It SHALL take the one since which the branch has the fewest commits, a local one on a tie. The comparison SHALL begin at the last commit on one of these branches itself, where there is none, and with the base `HEAD`. Before the first commit every file SHALL be new. Where the repository knows no commit that both branches have, the read SHALL fail with `no_common_commit`, and a `base` that names no branch SHALL fail with `revision`.
 
-The patch SHALL begin with what it compares: the branch, the other branch with the common commit, how many commits each of them has since, and the further main branches. What a window says about a comparison SHALL come from there. The record SHALL hold `branch` beside the comparison, so that clients and servers without the capability read the record and show an ordinary comparison.
+The patch SHALL begin with what it compares: the branch, the other branch with the common commit, how many commits each of them has since, and the further main branches. What a window says about a comparison SHALL come from there. Wherever in a checkout such a comparison is opened, its record SHALL name the top folder of the checkout, so that it is the same review. The record SHALL hold `branch` beside the comparison, so that clients and servers without the capability read the record and show an ordinary comparison.
 
 #### Scenario: Everything is committed
 - **WHEN** an agent has committed all its work in a worktree, and the user reviews the changes there
@@ -26,6 +26,10 @@ The patch SHALL begin with what it compares: the branch, the other branch with t
 #### Scenario: Everything is merged
 - **WHEN** the nearest main branch has every commit of the branch, and nothing else has changed
 - **THEN** the window says that this branch has everything already, and offers the further main branches
+
+#### Scenario: From a folder inside
+- **WHEN** the user opens the review from an explorer in `/w/app/src`, and then from a terminal in `/w/app`, the top folder of that checkout
+- **THEN** both lead to the same pane with the same comments
 
 #### Scenario: No common commit
 - **WHEN** a shallow clone ends after the commit at which the branch began

@@ -122,6 +122,28 @@ impl Viewer<'_> {
         self.draw();
     }
 
+    /// The service has announced this and no more.
+    fn announce(&mut self, capabilities: &[&str]) {
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, cx| {
+                let source = view.selected_model().unwrap().source_token().source_id();
+                let model = view.model.as_mut().unwrap();
+                model.ui_test_capabilities(source, capabilities);
+                cx.notify();
+            })
+        });
+    }
+
+    /// Chooses an entry of the menu behind `selector`, the first being 1.
+    fn choose(&mut self, selector: &'static str, entry: usize) {
+        self.click(selector);
+        for _ in 0..entry {
+            self.window.simulate_keystrokes("down");
+        }
+        self.window.simulate_keystrokes("enter");
+        self.draw();
+    }
+
     /// Has the pane show another file.
     fn change_source(&mut self, revision: u64, path: &str) {
         self.change_screen(screen(revision, path));
