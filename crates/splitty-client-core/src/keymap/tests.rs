@@ -161,6 +161,8 @@ const TABLE: &[Row] = &[
         &["mod+pageup"],
         None,
     ),
+    ("tab.recent", "Recent Tabs", "Tabs", &["mod+e"], None),
+    ("file.recent", "Recent Files", "Tabs", &[], None),
     (
         "tab.move-right",
         "Move Tab Right",
@@ -402,7 +404,13 @@ const TABLE: &[Row] = &[
         &["mod+shift+b"],
         None,
     ),
-    ("drawer.focus", "Focus Drawer", "View", &["mod+e"], None),
+    (
+        "drawer.focus",
+        "Focus Drawer",
+        "View",
+        &["mod+shift+e"],
+        None,
+    ),
     (
         "view.agents",
         "Agents Overview",

@@ -2539,6 +2539,134 @@ pub(super) fn split_title_icon(title: &str) -> (Option<char>, &str) {
     }
 }
 
+/// What a tab shows, as far as its sign in a list of tabs tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TabShows {
+    Document,
+    Page,
+    Terminal {
+        /// The foreground process is not the session's own shell. The service
+        /// derives it from exactly that and clears it when the process exits.
+        busy: bool,
+    },
+}
+
+impl TabShows {
+    pub(super) fn of(screen: &ScreenState, pane: &str) -> Option<Self> {
+        let pane = screen.panes.values().find(|it| it.id.as_str() == pane)?;
+        let session = pane.session_id.as_ref();
+        let session = session.and_then(|id| screen.sessions.get(id));
+        Some(match &pane.viewer {
+            Some(viewer) if viewer.source.page_address().is_some() => Self::Page,
+            Some(_) => Self::Document,
+            None => Self::Terminal {
+                busy: session.is_some_and(|session| session.busy),
+            },
+        })
+    }
+}
+
+/// A tab as its row in a list shows it: in the Drawer, and among the tabs that
+/// were used last (`recent`).
+impl Workspace {
+    /// Its title, with the icon that this may begin with.
+    pub(super) fn tab_title(&self, tab: &PaneKey, title: Option<&str>, cx: &App) -> String {
+        let page = self.page_title(tab, cx);
+        page.unwrap_or_else(|| super::hosts::display(title.unwrap_or("Terminal")))
+    }
+
+    /// The sign before the title, whose own one is `icon`: what the tab shows,
+    /// or the state of the program in it. A plain terminal asks for no
+    /// attention: it has a dot in the row's own `text` color, or a `muted` ring
+    /// while nothing runs in it.
+    pub(super) fn render_tab_sign(
+        &self,
+        list: &'static str,
+        tab: &PaneKey,
+        shows: TabShows,
+        icon: Option<char>,
+        (text, muted): (Hsla, Hsla),
+        cx: &App,
+    ) -> AnyElement {
+        let pane = tab.pane_id();
+        if self.is_unsaved(tab) {
+            let id = format!("{list}-unsaved-{pane}");
+            return program_status::render_dot(id, cx.theme().warning, program_status::NOT_SAVED);
+        }
+        let picture = |icon| Icon::new(icon).size(chrome_rems(PANE_DOC_ICON));
+        let busy = match shows {
+            TabShows::Document => return picture(IconName::FileText).into_any_element(),
+            TabShows::Page => return picture(IconName::Globe).into_any_element(),
+            TabShows::Terminal { busy } => busy,
+        };
+        let agent = self.pane_agent(tab, cx);
+        let Some(mark) = self.pane_title_mark(tab.source_id(), pane, icon, agent.is_some()) else {
+            let dot = div().size(chrome_rems(PANE_DOT)).rounded_full();
+            return if busy {
+                dot.bg(text)
+            } else {
+                dot.border(chrome_rems(1.)).border_color(muted)
+            }
+            .into_any_element();
+        };
+        let agent = agent.map(|cli| {
+            let muted = self.appearance.muted;
+            program_status::SignColors::of_agent(cli, muted, cx)
+        });
+        div()
+            .when(cfg!(all(test, feature = "ui-test-support")), |view| {
+                view.debug_selector(|| match mark {
+                    program_status::TitleMark::Icon(icon) => {
+                        format!("{list}-title-icon-{pane}-{icon}")
+                    }
+                    program_status::TitleMark::Idle => format!("{list}-status-{pane}-rest"),
+                    program_status::TitleMark::Status(state) => {
+                        format!("{list}-status-{pane}-{}", state.as_str())
+                    }
+                })
+            })
+            .text_size(chrome_rems(if busy {
+                PANE_RUNNING_ICON_TEXT
+            } else {
+                PANE_ICON_TEXT
+            }))
+            .child(program_status::title_mark_glyph(mark, agent, cx))
+            .into_any_element()
+    }
+
+    /// Goes to a tab of any Screen, as a click on its row does. What is
+    /// minimized, floats or is covered by a maximized group comes into view.
+    /// `source` is the connection that the row was drawn for. Without a `click`
+    /// the Drawer brings the card of the Screen into sight.
+    pub(super) fn go_to_tab(
+        &mut self,
+        source: SourceToken,
+        screen: &ScreenKey,
+        pane: &str,
+        click: Option<&ClickEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_there = self.execution_token(screen.source_id()) == Some(source)
+            && self
+                .model_for_source(screen.source_id())
+                .and_then(|source| source.screen(screen.screen_id())?.snapshot())
+                .is_some_and(|state| state.panes.keys().any(|id| id.as_str() == pane));
+        if !is_there {
+            return;
+        }
+        match click {
+            Some(event) => self.click_screen(screen.clone(), event, window, cx),
+            None => self.switch_screen_key(screen.clone(), window, cx),
+        }
+        let command = Command::Select {
+            screen: screen.clone(),
+            pane: pane.to_owned(),
+        };
+        self.send_captured(source, command, cx);
+    }
+}
+
 impl Workspace {
     pub(super) fn screen_menu_before(
         &self,
@@ -3820,11 +3948,14 @@ impl Workspace {
                             ));
                         }
                         for pane_id in group {
-                            let Some((_, pane)) =
-                                screen.panes.iter().find(|(id, _)| id.as_str() == pane_id)
+                            let pane = screen.panes.values().find(|it| it.id.as_str() == pane_id);
+                            let source = window_model.source(key.source_id());
+                            let Some(((pane, shows), source)) =
+                                pane.zip(TabShows::of(screen, pane_id)).zip(source)
                             else {
                                 continue;
                             };
+                            let tab = source.pane_key(pane_id);
                             let minimized =
                                 screen_model.is_some_and(|model| model.is_minimized_tab(pane_id));
                             let pane_key = pane_id.to_owned();
@@ -3837,107 +3968,27 @@ impl Workspace {
                                 .drawer_pane_hovered
                                 .as_ref()
                                 .is_some_and(|(screen, pane)| screen == &key && pane == pane_id);
-                            let title = pane.title.as_deref().unwrap_or("Terminal");
-                            let page = window_model
-                                .source(key.source_id())
-                                .and_then(|source| self.page_title(&source.pane_key(pane_id), cx));
-                            let title = page.unwrap_or_else(|| super::hosts::display(title));
+                            let title = self.tab_title(&tab, pane.title.as_deref(), cx);
                             let (leading_icon, pane_label) = split_title_icon(&title);
-                            let unread_severity =
-                                window_model.source(key.source_id()).and_then(|source| {
-                                    self.notifications.severity(&source.pane_key(pane_id))
-                                });
-                            let new_document = window_model
-                                .source(key.source_id())
-                                .is_some_and(|source| source.document_waits(pane_id));
+                            let unread_severity = self.notifications.severity(&tab);
+                            let new_document = source.document_waits(pane_id);
                             let is_viewer = pane.viewer.is_some();
-                            let is_page = pane
-                                .viewer
-                                .as_ref()
-                                .is_some_and(|viewer| viewer.source.page_address().is_some());
-                            // "Running" as the web Drawer has it: the
-                            // foreground process is not the session's own
-                            // shell. The service derives `busy` from exactly
-                            // that and clears it when the process exits.
-                            let busy = pane
-                                .session_id
-                                .as_ref()
-                                .and_then(|id| screen.sessions.get(id))
-                                .is_some_and(|session| session.busy);
-                            let agent = window_model
-                                .source(key.source_id())
-                                .and_then(|source| self.pane_agent(&source.pane_key(pane_id), cx));
-                            let mark = self.pane_title_mark(
-                                key.source_id(),
-                                pane_id,
-                                leading_icon,
-                                agent.is_some(),
-                            );
-                            let agent = agent.map(|cli| {
-                                let muted = self.appearance.muted;
-                                program_status::SignColors::of_agent(cli, muted, cx)
-                            });
+                            let busy = shows == TabShows::Terminal { busy: true };
                             let text = on_card(if is_viewer || (busy && !minimized) {
                                 self.appearance.secondary
                             } else {
                                 self.appearance.muted
                             });
-                            let is_unsaved = window_model
-                                .source(key.source_id())
-                                .is_some_and(|source| self.is_unsaved(&source.pane_key(pane_id)));
-                            let glyph: AnyElement = if is_unsaved {
-                                let id = format!("drawer-unsaved-{pane_id}");
-                                let color = cx.theme().warning;
-                                program_status::render_dot(id, color, program_status::NOT_SAVED)
-                            } else if is_viewer {
-                                Icon::new(if is_page {
-                                    IconName::Globe
-                                } else {
-                                    IconName::FileText
-                                })
-                                .size(chrome_rems(PANE_DOC_ICON))
-                                .into_any_element()
-                            } else if let Some(mark) = mark {
-                                div()
-                                    .when(cfg!(all(test, feature = "ui-test-support")), |view| {
-                                        view.debug_selector(|| match mark {
-                                            program_status::TitleMark::Icon(icon) => {
-                                                format!("drawer-title-icon-{pane_id}-{icon}")
-                                            }
-                                            program_status::TitleMark::Idle => {
-                                                format!("drawer-status-{pane_id}-rest")
-                                            }
-                                            program_status::TitleMark::Status(state) => {
-                                                format!(
-                                                    "drawer-status-{pane_id}-{}",
-                                                    state.as_str()
-                                                )
-                                            }
-                                        })
-                                    })
-                                    .text_size(chrome_rems(if busy {
-                                        PANE_RUNNING_ICON_TEXT
-                                    } else {
-                                        PANE_ICON_TEXT
-                                    }))
-                                    .child(program_status::title_mark_glyph(mark, agent, cx))
-                                    .into_any_element()
-                            } else {
-                                // No brighter than the row's text: a plain
-                                // terminal asks for no attention.
-                                let dot = div().size(chrome_rems(PANE_DOT)).rounded_full();
-                                if busy {
-                                    dot.bg(rgb(text))
-                                } else {
-                                    dot.border(chrome_rems(1.)).border_color(card_muted)
-                                }
-                                .into_any_element()
-                            };
-                            let place = window_model
-                                .source(key.source_id())
-                                .map(|source| Target::Pane(source.pane_key(pane_id)));
-                            let mark = place
-                                .and_then(|place| self.render_assistant_row(&place, false, cx));
+                            let colors = (rgb(text).into(), card_muted);
+                            let glyph = self.render_tab_sign(
+                                "drawer",
+                                &tab,
+                                shows,
+                                leading_icon,
+                                colors,
+                                cx,
+                            );
+                            let mark = self.render_assistant_row(&Target::Pane(tab), false, cx);
                             let pane_row =
                                 div().id(SharedString::from(format!("drawer-pane-hover-{key}-{pane_id}")))
                                 .relative()
@@ -4064,40 +4115,13 @@ impl Workspace {
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.lifecycle_token() != owner
                                                 || this.drawer_collapsed.contains(&select_key)
-                                                || !pane_source.is_some_and(|token| {
-                                                    this.model.as_ref().is_some_and(|model| {
-                                                        model
-                                                            .execution_token(select_key.source_id())
-                                                            == Some(token)
-                                                            && model
-                                                                .source(select_key.source_id())
-                                                                .and_then(|source| {
-                                                                    source.screen(
-                                                                        select_key.screen_id(),
-                                                                    )
-                                                                })
-                                                                .and_then(ScreenModel::snapshot)
-                                                                .is_some_and(|screen| {
-                                                                    screen.panes.keys().any(|id| {
-                                                                        id.as_str() == pane_key
-                                                                    })
-                                                                })
-                                                    })
-                                                })
                                             {
                                                 return;
                                             }
-                                            let token = pane_source
-                                                .expect("checked captured pane authority");
-                                            this.click_screen(select_key.clone(), event, window, cx);
-                                            this.send_captured(
-                                                token,
-                                                Command::Select {
-                                                    screen: select_key.clone(),
-                                                    pane: pane_key.clone(),
-                                                },
-                                                cx,
-                                            );
+                                            if let Some(source) = pane_source {
+                                                let (screen, click) = (&select_key, Some(event));
+                                                this.go_to_tab(source, screen, &pane_key, click, window, cx);
+                                            }
                                         });
                                     },
                                 ),

@@ -12,7 +12,7 @@ use splitty_client_core::{
 
 /// How long a pane stays in view before what it holds counts as seen, so
 /// that passing through a Screen marks nothing read.
-const VIEW_DWELL: Duration = Duration::from_millis(1000);
+pub(super) const VIEW_DWELL: Duration = Duration::from_millis(1000);
 
 /// The panes in view and which of them the user has seen. A pane is seen
 /// once it has stayed in view for `VIEW_DWELL`; one that leaves the view
@@ -119,6 +119,7 @@ impl Workspace {
             }
         }
         self.sync_chat_settings(cx);
+        self.watch_tab_in_use(cx);
     }
 
     /// Mark what a pane holds as read and its `done` or failed record as seen.

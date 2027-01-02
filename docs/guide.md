@@ -57,6 +57,15 @@ saved default updates when every open window agrees, or when changed in
 Settings. Starting the app a second time is something else: that is a
 second, independent application with screens of its own.
 
+## Recent tabs and files
+
+**Mod+E** lists the tabs of all screens and hosts in the window, the last used
+first. **Mod+E**, **Enter** goes back to the tab you came from, wherever it is.
+**Tab** shows the files you have looked at on the machine you work on. In the
+file explorer and in a file, **Ctrl+E** opens that list at once, and the explorer
+shows the file you choose in its preview. Both lists are forgotten when you quit.
+More in [Keyboard](keyboard.md#recent-tabs-and-files).
+
 ## From another device
 
 Leave the app open, and every Splitty that connects to this computer over SSH

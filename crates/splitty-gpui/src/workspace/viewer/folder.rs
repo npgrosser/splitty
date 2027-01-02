@@ -8,6 +8,7 @@ mod menu;
 mod moves;
 mod names;
 mod out;
+mod reveal;
 mod selection;
 mod transfer;
 mod view;

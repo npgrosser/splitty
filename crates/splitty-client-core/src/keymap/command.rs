@@ -64,6 +64,10 @@ pub enum Command {
     CloseOtherTabs,
     NextTab,
     PreviousTab,
+    /// The tabs of all Screens, the one used last first.
+    RecentTabs,
+    /// The files that the window has shown of the focused pane's machine.
+    RecentFiles,
     MoveTabRight,
     MoveTabLeft,
     MoveTabToScreen,
@@ -172,6 +176,8 @@ impl Command {
             CloseOtherTabs,
             NextTab,
             PreviousTab,
+            RecentTabs,
+            RecentFiles,
             MoveTabRight,
             MoveTabLeft,
             MoveTabToScreen,
@@ -279,6 +285,8 @@ impl Command {
             CloseOtherTabs => "tab.close-others",
             NextTab => "tab.next",
             PreviousTab => "tab.previous",
+            RecentTabs => "tab.recent",
+            RecentFiles => "file.recent",
             MoveTabRight => "tab.move-right",
             MoveTabLeft => "tab.move-left",
             MoveTabToScreen => "tab.move-to-screen",
@@ -381,6 +389,8 @@ impl Command {
             CloseOtherTabs => "Close Other Tabs",
             NextTab => "Next Tab",
             PreviousTab => "Previous Tab",
+            RecentTabs => "Recent Tabs",
+            RecentFiles => "Recent Files",
             MoveTabRight => "Move Tab Right",
             MoveTabLeft => "Move Tab Left",
             MoveTabToScreen => "Move Tab to Screen…",
@@ -461,7 +471,9 @@ impl Command {
             | MoveScreenGroupToNewWindow
             | MoveScreenGroupToNextWindow => Category::Screens,
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
-            | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
+            | RecentTabs | RecentFiles | MoveTabRight | MoveTabLeft | MoveTabToScreen => {
+                Category::Tabs
+            }
             SplitRight
             | SplitDown
             | FocusPane(_)
@@ -536,6 +548,7 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | MoveScreenGroupToNextWindow
         | CloseWindow
         | CloseOtherTabs
+        | RecentFiles
         | MinimizeGroup
         | RestoreMinimized
         | CopyWorkingDirectory
@@ -566,6 +579,7 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         CloseTab => with("w"),
         NextTab => with("pagedown"),
         PreviousTab => with("pageup"),
+        RecentTabs => with("e"),
         MoveTabRight => with("shift+pagedown"),
         MoveTabLeft => with("shift+pageup"),
         MoveTabToScreen => with("shift+m"),
@@ -592,7 +606,7 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         Assistant => either(&["alt+s"], &["cmd+alt+s"]),
         Dictate => with("shift+s"),
         ToggleDrawer => with("shift+b"),
-        FocusDrawer => with("e"),
+        FocusDrawer => with("shift+e"),
         Agents => either(&["alt+a"], &["cmd+alt+a"]),
         ToggleAgentChat => with("shift+a"),
         Hosts => either(&["alt+h"], &["cmd+shift+h"]),

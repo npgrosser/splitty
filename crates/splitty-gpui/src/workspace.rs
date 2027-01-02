@@ -39,6 +39,7 @@ mod program_status;
 mod prompt;
 pub(crate) use prompt::cover;
 mod pty_size;
+mod recent;
 mod remote_screen_create;
 mod restart;
 mod scratchpad;
@@ -1620,6 +1621,8 @@ pub struct Workspace {
     profile_picker: Option<ProfilePicker>,
     template_dialog: Option<TemplateDialog>,
     palette: Option<palette::Palette>,
+    /// The tabs and files that this window had last.
+    recent: recent::Recent,
     voice: voice::State,
     pending_template_apply: Option<(Uuid, Uuid)>,
     tab_context_menu: Option<TabContextMenu>,
@@ -2256,6 +2259,7 @@ impl Workspace {
             profile_picker: None,
             template_dialog: None,
             palette: None,
+            recent: recent::Recent::default(),
             voice: voice::State::default(),
             pending_template_apply: None,
             tab_context_menu: None,
@@ -5265,7 +5269,10 @@ impl Workspace {
                 works_off_screens(*command)
                     || matches!(
                         command,
-                        KeyCommand::CommandPalette | KeyCommand::ToggleDrawer
+                        KeyCommand::CommandPalette
+                            | KeyCommand::RecentTabs
+                            | KeyCommand::RecentFiles
+                            | KeyCommand::ToggleDrawer
                     )
             }) {
                 cx.stop_propagation();
@@ -5398,6 +5405,8 @@ impl Workspace {
             KeyCommand::CloseOtherTabs => self.close_other_tabs(window, cx),
             KeyCommand::NextTab => self.cycle_tab(TabStep::Next, cx),
             KeyCommand::PreviousTab => self.cycle_tab(TabStep::Previous, cx),
+            KeyCommand::RecentTabs => self.show_recent(recent::List::Tabs, window, cx),
+            KeyCommand::RecentFiles => self.show_recent(recent::List::Files, window, cx),
             KeyCommand::MoveTabRight => self.move_tab(true, cx),
             KeyCommand::MoveTabLeft => self.move_tab(false, cx),
             KeyCommand::MoveTabToScreen => self.move_tab_to_screen(window, cx),

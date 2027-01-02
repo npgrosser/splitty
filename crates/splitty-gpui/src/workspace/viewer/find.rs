@@ -457,6 +457,9 @@ impl Workspace {
         if let Some(is_taken) = self.edit_key(&pane, key, (primary, find), window, cx) {
             return is_taken;
         }
+        if command.is_none() && self.recent_files_key(&pane, key, window, cx) {
+            return true;
+        }
         if (command.is_none() || find)
             && !self.field_focused(window, cx)
             && self.folder_key(&pane, key, find, window, cx)

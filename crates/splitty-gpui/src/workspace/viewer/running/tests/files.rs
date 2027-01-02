@@ -320,6 +320,22 @@ fn a_file_gets_another_name_in_its_row() {
 }
 
 #[test]
+fn a_recent_file_is_known_by_its_new_name() {
+    with_explorer(&ALL, |v| {
+        preview_file(v, b"notes");
+        keys(v, "f2");
+        v.window.simulate_input("plan");
+        keys(v, "enter");
+        let (_, request) = arranges(v);
+        let done = vec![step(Some("/srv/b.html"), "/srv/plan.html")];
+        does(v, &request, Ok(outcome(done, &[])));
+        keys(v, "ctrl-e");
+        assert!(v.is_shown("recent-row-0-plan.html"));
+        assert!(!v.is_shown("recent-row-1-b.html"));
+    });
+}
+
+#[test]
 fn a_menu_is_about_what_is_under_the_pointer() {
     with_explorer(&ALL, |v| {
         opens_menu(v, "folder-row-src");

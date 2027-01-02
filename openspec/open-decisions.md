@@ -901,3 +901,6 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **CWB-2** Of the local main branch and that of `origin` the nearer one is where a branch began. Alternative: always the one of `origin`, which shows local commits of others where nobody pushes.
   - **CWB-3** The marks of the explorer begin at the last commit, also on a branch, until the user chooses otherwise. Alternative: where the branch began, which marks whatever it has ever touched.
   - **CWB-4** The ticks of seen files stay in the window's memory. Alternative: in the record of the pane, for all windows and after a restart.
+
+- 2027-01-02, recent-tabs RT-1 (provisional, tbd). *Recent Tabs* has Alt+E, on macOS ⌘E, and *Focus Drawer* moves to Alt+Shift+E and ⇧⌘E. The alternative is to leave *Focus Drawer* where it is and to give the tabs another key or none.
+- 2027-01-02, recent-tabs RT-2 (provisional, tbd). The order of the tabs and the files that were shown are forgotten when the application ends. The alternative is to keep the files of each machine in the configuration directory, with a way to clear them.

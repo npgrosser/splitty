@@ -1,8 +1,11 @@
 //! The command palette: one centered panel over the window, opened by a
 //! shortcut. It filters the window's commands; choosing one runs it as its
 //! own control or shortcut would. Every command's keys are listed and
-//! changed on the Keyboard page of the settings. The same panel lists what a
-//! pane can be compared with.
+//! changed on the Keyboard page of the settings.
+//!
+//! The same panel lists the tabs and files that were used last (`recent`), and
+//! what a pane can be compared with (`viewer::checkout`).
+use super::recent::Recents;
 use super::viewer::{Start, Starts};
 use super::*;
 use splitty_client_core::{external_links::WebUrl, pages};
@@ -64,16 +67,18 @@ pub(super) fn palette_entries(keymap: &keymap::Keymap) -> Vec<PaletteEntry> {
 
 /// The entries whose label and detail contain every word of the query.
 pub(super) fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<PaletteEntry> {
-    let query = query.to_lowercase();
-    let words: Vec<_> = query.split_whitespace().collect();
+    let mut entries = entries;
+    entries.retain(|entry| {
+        let detail = entry.detail.as_deref().unwrap_or_default();
+        has_words(&format!("{}\n{detail}", entry.label), query)
+    });
     entries
-        .into_iter()
-        .filter(|entry| {
-            let detail = entry.detail.as_deref().unwrap_or_default();
-            let text = format!("{}\n{detail}", entry.label).to_lowercase();
-            words.iter().all(|word| text.contains(word))
-        })
-        .collect()
+}
+
+/// Whether `text` contains every word of the query, each of them anywhere.
+pub(super) fn has_words(text: &str, query: &str) -> bool {
+    let (text, query) = (text.to_lowercase(), query.to_lowercase());
+    query.split_whitespace().all(|word| text.contains(word))
 }
 
 /// The address that `query` is, if it is one: whole, of a port of the pane's
@@ -92,16 +97,9 @@ fn typed_address(query: &str) -> Option<WebUrl> {
     (is_named && is_whole).then(|| pages::entered(query, &WebUrl::parse("http://localhost")?))?
 }
 
-pub(super) struct Palette {
-    list: PaletteList,
-    input: Entity<InputState>,
-    selected: usize,
-    scroll: ScrollHandle,
-    _changes: Subscription,
-}
-
 pub(super) enum PaletteList {
     Commands,
+    Recent(Recents),
     Starts(Starts),
 }
 
@@ -109,17 +107,27 @@ impl PaletteList {
     fn asks_for(&self) -> &'static str {
         match self {
             Self::Commands => "Type a command or a web address…",
+            Self::Recent(recents) => recents.asks_for(),
             Self::Starts(_) => "Type the name of a branch or a folder…",
         }
     }
 
-    /// What it says without a match.
-    fn says(&self) -> &'static str {
+    /// What it says where there is nothing to choose.
+    fn says(&self, has_query: bool) -> &'static str {
         match self {
             Self::Commands => "No matching command",
+            Self::Recent(recents) => recents.says(has_query),
             Self::Starts(starts) => starts.says(),
         }
     }
+}
+
+pub(super) struct Palette {
+    pub(super) list: PaletteList,
+    pub(super) input: Entity<InputState>,
+    pub(super) selected: usize,
+    scroll: ScrollHandle,
+    _changes: Subscription,
 }
 
 const PANEL_WIDTH: f32 = 440.;
@@ -135,7 +143,8 @@ impl Workspace {
     }
 
     pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.palette_list(), Some(PaletteList::Commands)) {
+        let list = self.palette.as_ref().map(|palette| &palette.list);
+        if matches!(list, Some(PaletteList::Commands)) {
             self.close_palette(window, cx);
             return;
         }
@@ -146,6 +155,7 @@ impl Workspace {
         self.palette.as_mut().map(|palette| &mut palette.list)
     }
 
+    /// Opens the panel, with the keyboard in its field.
     pub(super) fn open_palette(
         &mut self,
         list: PaletteList,
@@ -162,10 +172,7 @@ impl Workspace {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(list.asks_for()));
         let changes = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(palette) = &mut this.palette {
-                    palette.selected = 0;
-                    cx.notify();
-                }
+                this.restart_palette(cx);
             }
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -176,7 +183,7 @@ impl Workspace {
             scroll: ScrollHandle::new(),
             _changes: changes,
         });
-        cx.notify();
+        self.restart_palette(cx);
     }
 
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -186,13 +193,48 @@ impl Workspace {
         }
     }
 
+    /// Other rows are listed: begins with the first one there is to go to.
+    pub(super) fn restart_palette(&mut self, cx: &mut Context<Self>) {
+        let first = match self.palette.as_ref().map(|palette| &palette.list) {
+            Some(PaletteList::Recent(_)) => self.recent_start(cx),
+            _ => 0,
+        };
+        self.choose_in_palette(first, cx);
+    }
+
+    fn choose_in_palette(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(palette) = &mut self.palette {
+            palette.selected = index;
+            palette.scroll.scroll_to_item(index);
+            cx.notify();
+        }
+    }
+
+    /// Goes one row down or up, and on at the other end.
+    pub(super) fn step_palette(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(palette) = &self.palette else {
+            return;
+        };
+        let count = match &palette.list {
+            PaletteList::Recent(_) => self.recent_rows(cx).len(),
+            _ => self.palette_matches(cx).len(),
+        };
+        if count > 0 {
+            let current = palette.selected.min(count - 1);
+            let step = if down { 1 } else { count - 1 };
+            self.choose_in_palette((current + step) % count, cx);
+        }
+    }
+
     pub(super) fn palette_matches(&self, cx: &App) -> Vec<PaletteEntry> {
         let Some(palette) = &self.palette else {
             return Vec::new();
         };
         let query = palette.input.read(cx).value();
-        if let PaletteList::Starts(starts) = &palette.list {
-            return filter_entries(starts.entries(), &query);
+        match &palette.list {
+            PaletteList::Commands => {}
+            PaletteList::Recent(_) => return Vec::new(),
+            PaletteList::Starts(starts) => return filter_entries(starts.entries(), &query),
         }
         let page = typed_address(&query).filter(pages::opens_in_pane);
         let page = page.filter(|_| self.palette_opener().is_some());
@@ -231,42 +273,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.palette_matches(cx).len();
-        let name = key.key.to_ascii_lowercase();
-        if name == "escape" {
-            cx.stop_propagation();
-            self.close_palette(window, cx);
+        if self.recent_key(key, window, cx).is_some() {
+            // It was taken before any binding ran.
             return;
         }
-        let Some(Palette {
-            selected, scroll, ..
-        }) = &mut self.palette
-        else {
-            return;
-        };
+        let name = key.key.to_ascii_lowercase();
         match name.as_str() {
-            "up" | "down" if count > 0 => {
-                let current = (*selected).min(count - 1);
-                *selected = if name == "down" {
-                    (current + 1) % count
-                } else {
-                    (current + count - 1) % count
-                };
-                scroll.scroll_to_item(*selected);
+            "escape" => {
                 cx.stop_propagation();
-                cx.notify();
+                self.close_palette(window, cx);
             }
-            "up" | "down" => cx.stop_propagation(),
-            "enter" | "return" => {
-                let index = *selected;
+            "up" | "down" => {
                 cx.stop_propagation();
-                self.run_palette_row(index, window, cx);
+                self.step_palette(name == "down", cx);
+            }
+            "enter" | "return" => {
+                cx.stop_propagation();
+                if let Some(index) = self.palette.as_ref().map(|palette| palette.selected) {
+                    self.run_palette_row(index, window, cx);
+                }
             }
             _ => {}
         }
     }
 
     fn run_palette_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let recent = self.recent_rows(cx);
+        if let Some(row) = recent.get(index.min(recent.len().saturating_sub(1))) {
+            self.close_palette(window, cx);
+            self.choose_recent(row, window, cx);
+            return;
+        }
         let matches = self.palette_matches(cx);
         let Some(entry) = matches.get(index.min(matches.len().saturating_sub(1))) else {
             return;
@@ -284,6 +321,27 @@ impl Workspace {
         }
     }
 
+    fn render_palette_entries(&self, selected: usize, cx: &App) -> Vec<Div> {
+        let colors = &self.appearance;
+        let matches = self.palette_matches(cx);
+        let active = selected.min(matches.len().saturating_sub(1));
+        let row = |(index, entry): (usize, PaletteEntry)| {
+            let chosen = index == active;
+            menu_style::item(colors, chosen, false)
+                .child(menu_style::label(
+                    colors,
+                    entry.label,
+                    entry.detail.map(Into::into),
+                    chosen,
+                ))
+                .when_some(entry.shortcut, |row, text| {
+                    let shortcut = menu_style::shortcut(colors, text, chosen);
+                    row.child(menu_style::meta().child(shortcut))
+                })
+        };
+        matches.into_iter().enumerate().map(row).collect()
+    }
+
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
         let colors = &self.appearance;
@@ -296,46 +354,30 @@ impl Workspace {
             .max_w(relative(0.9))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let Palette {
-            list: of,
-            input,
-            selected,
-            scroll,
-            ..
-        } = palette;
-        let matches = self.palette_matches(cx);
-        let active = (*selected).min(matches.len().saturating_sub(1));
+        let input = &palette.input;
+        let (rows, names) = match &palette.list {
+            PaletteList::Recent(recents) => {
+                let names = self.render_recent_names(recents, cx);
+                (self.render_recent_rows(palette.selected, cx), Some(names))
+            }
+            _ => (self.render_palette_entries(palette.selected, cx), None),
+        };
         let mut list = div()
             .id("palette-list")
             .flex()
             .flex_col()
             .max_h(chrome_rems(LIST_HEIGHT))
             .overflow_y_scroll()
-            .track_scroll(scroll);
-        if matches.is_empty() {
-            list = list.child(menu_style::disabled_item(colors).child(of.says()));
+            .track_scroll(&palette.scroll);
+        if rows.is_empty() {
+            let has_query = !input.read(cx).value().trim().is_empty();
+            let says = palette.list.says(has_query);
+            list = list.child(menu_style::disabled_item(colors).child(says));
         }
-        for (index, entry) in matches.into_iter().enumerate() {
-            list = list.child(
-                menu_style::item(colors, index == active, false)
-                    .id(("palette-row", index))
-                    .child(menu_style::label(
-                        colors,
-                        entry.label,
-                        entry.detail.map(Into::into),
-                        index == active,
-                    ))
-                    .when_some(entry.shortcut, |row, text| {
-                        row.child(menu_style::meta().child(menu_style::shortcut(
-                            colors,
-                            text,
-                            index == active,
-                        )))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_palette_row(index, window, cx)
-                    })),
-            );
+        for (index, row) in rows.into_iter().enumerate() {
+            list = list.child(row.id(("palette-row", index)).on_click(
+                cx.listener(move |this, _, window, cx| this.run_palette_row(index, window, cx)),
+            ));
         }
         let modern = colors.is_translucent() || colors.card_border.is_some();
         let search = if modern {
@@ -371,7 +413,7 @@ impl Workspace {
                 .line_height(relative(1.3))
                 .child(div().flex_1().min_w_0().child(Input::new(input)))
         };
-        let panel = panel.child(search).child(list);
+        let panel = panel.child(search).children(names).child(list);
         let backdrop = if colors.is_translucent() {
             rgba(0x0000005c)
         } else {

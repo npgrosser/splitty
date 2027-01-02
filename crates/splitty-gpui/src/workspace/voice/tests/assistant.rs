@@ -1883,34 +1883,36 @@ fn a_close_goes_there_first_and_what_follows_goes_with_it() {
 /// keyboard for itself gets it.
 #[test]
 fn a_command_leaves_the_keyboard_to_whoever_types() {
-    let (service, script) = serve(|fake| async move {
-        let mut mind = fake.accept().await;
-        for (id, name) in [("r1", "Focus Pane Right"), ("r2", "Command Palette")] {
-            mind.asked().await;
-            let run = act(id, "command", name, true, json!({"name": name}));
-            mind.respond(id, [run]).await;
-        }
-        mind.rest().await;
-    });
-    with_view(|window, view| {
-        let model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
-        let _receiver = setup(window, &view, model);
-        let _directory = speech(window, &service, Some(key()), typing());
-        asks_for(window, "geh nach rechts");
-        until(window, "the pane on the right", |window| {
-            update(window, &view, |w, _, _| {
-                let focused = w.selected_model()?.focused_pane()?;
-                (focused == "p1").then_some(())
-            })
+    for opens in ["Command Palette", "Recent Tabs"] {
+        let (service, script) = serve(move |fake| async move {
+            let mut mind = fake.accept().await;
+            for (id, name) in [("r1", "Focus Pane Right"), ("r2", opens)] {
+                mind.asked().await;
+                let run = act(id, "command", name, true, json!({"name": name}));
+                mind.respond(id, [run]).await;
+            }
+            mind.rest().await;
         });
-        assert!(has_keyboard(window, &view));
-        goes_on(window, "öffne die Befehle");
-        until(window, "the palette", |window| {
-            update(window, &view, |w, _, _| w.palette.is_some().then_some(()))
+        with_view(|window, view| {
+            let model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
+            let _receiver = setup(window, &view, model);
+            let _directory = speech(window, &service, Some(key()), typing());
+            asks_for(window, "geh nach rechts");
+            until(window, "the pane on the right", |window| {
+                update(window, &view, |w, _, _| {
+                    let focused = w.selected_model()?.focused_pane()?;
+                    (focused == "p1").then_some(())
+                })
+            });
+            assert!(has_keyboard(window, &view));
+            goes_on(window, "öffne die Liste");
+            until(window, "the palette", |window| {
+                update(window, &view, |w, _, _| w.palette.is_some().then_some(()))
+            });
+            assert!(!has_keyboard(window, &view), "{opens}");
         });
-        assert!(!has_keyboard(window, &view));
-    });
-    script.join().unwrap();
+        script.join().unwrap();
+    }
 }
 
 /// The service of the terminals says that programs in so many of them end with

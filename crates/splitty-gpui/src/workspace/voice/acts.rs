@@ -316,6 +316,8 @@ fn wants_keyboard(command: KeyCommand) -> bool {
     match command {
         KeyCommand::ToggleDrawer => false,
         KeyCommand::NewTabWithProfile
+        | KeyCommand::RecentTabs
+        | KeyCommand::RecentFiles
         | KeyCommand::ArrangePanes
         | KeyCommand::ToggleScratchpad
         | KeyCommand::Find => true,

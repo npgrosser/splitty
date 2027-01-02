@@ -64,6 +64,19 @@ Reset All restores the shortcuts and keeps this choice.
 
 Find in Pane follows the active terminal, chat or document. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path, and `Ctrl+S` (`⌘S`) saves a copy on this computer. While you edit a file, `Ctrl+S` saves it, and all other keys without a shortcut of Splitty go to the text.
 
+## Recent tabs and files
+
+Recent Tabs (`Alt+E`, `⌘E` on macOS) lists the tabs of all Screens of the
+window, the one you used last first. The one before it is chosen already, so
+`Alt+E` and `Enter` go back and forth between two tabs. Press `Alt+E` again to go
+further down, or type a part of the title, the Screen or the host.
+
+Recent Files lists the files that the window has shown on the machine you work
+on. It has no default key, but in a file pane and in the file explorer `Ctrl+E`
+opens it, on macOS too. A program in a terminal, a chat, a text field and a file
+that you edit keep `Ctrl+E`. In the open list, `Tab` switches between the tabs and
+the files.
+
 ## File explorer
 
 These keys work while the list of a file explorer has the focus. On macOS `⌘` takes the place of `Ctrl`.
@@ -78,6 +91,7 @@ These keys work while the list of a file explorer has the focus. On macOS `⌘` 
 | `Ctrl+A` | Choose all entries. Where the preview shows text it selects that, unless several entries are chosen |
 | `F2` | Rename |
 | `Ctrl+V` | Upload the files that were copied in another program |
+| `Ctrl+E`, on macOS as well | Recent files |
 | `F5` | Refresh |
 | `Esc` | Let go of what is chosen, then close the preview |
 
@@ -135,6 +149,8 @@ receives those keys.
 | Close Other Tabs | `tab.close-others` | none | none |
 | Next Tab | `tab.next` | `Alt+PageDown` | `⌘PageDown` |
 | Previous Tab | `tab.previous` | `Alt+PageUp` | `⌘PageUp` |
+| Recent Tabs | `tab.recent` | `Alt+E` | `⌘E` |
+| Recent Files | `file.recent` | none | none |
 | Move Tab Right | `tab.move-right` | `Alt+Shift+PageDown` | `⇧⌘PageDown` |
 | Move Tab Left | `tab.move-left` | `Alt+Shift+PageUp` | `⇧⌘PageUp` |
 | Move Tab to Screen… | `tab.move-to-screen` | `Alt+Shift+M` | `⇧⌘M` |
@@ -198,7 +214,7 @@ receives those keys.
 | Command | Identifier | Linux, Windows | macOS |
 |---|---|---|---|
 | Toggle Drawer | `drawer.toggle` | `Alt+Shift+B` | `⇧⌘B` |
-| Focus Drawer | `drawer.focus` | `Alt+E` | `⌘E` |
+| Focus Drawer | `drawer.focus` | `Alt+Shift+E` | `⇧⌘E` |
 | Agents Overview | `view.agents` | `Alt+A` | `⌥⌘A` |
 | Hosts and Ports | `view.hosts` | `Alt+H` | `⇧⌘H` |
 | Templates… | `view.templates` | `Alt+P` | `⌘P` |

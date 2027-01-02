@@ -147,6 +147,11 @@ impl ViewerPane {
         self.text.as_deref()
     }
 
+    /// The document whose content is shown, also in the preview of a folder.
+    pub(super) fn shown_name(&self) -> Option<&str> {
+        self.shown.as_ref().and(self.name.as_deref())
+    }
+
     /// The same document on another connection of its host. It is read again
     /// and changes only if the file has. The lost one answers nothing more.
     fn rejoin(&mut self, source: SourceToken) {
@@ -753,6 +758,7 @@ impl Workspace {
         for key in shown.iter().filter(|_| visible) {
             self.ask_changes(key, cx);
         }
+        self.note_files();
     }
 
     pub(super) fn viewer_update(&mut self, update: ViewerUpdate, cx: &mut Context<Self>) {

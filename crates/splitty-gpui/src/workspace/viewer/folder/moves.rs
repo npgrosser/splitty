@@ -229,6 +229,7 @@ impl Workspace {
 
     /// Show every list and preview that these steps concern as they are now.
     fn follow_moves(&mut self, key: &PaneKey, done: &[Step], cx: &mut Context<Self>) {
+        self.follow_files(key.source_id(), |path| followed(path, done));
         for other in self.explorers_beside(key) {
             let Some(entry) = self.viewers.get_mut(&other) else {
                 continue;

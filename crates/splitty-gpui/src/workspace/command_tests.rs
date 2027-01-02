@@ -559,7 +559,7 @@ fn focus_drawer_moves_the_focus_to_the_shown_row_and_back() {
             .ui_test_screen_order_fixture(&[("a", "A"), ("b", "B")], None)
             .unwrap();
         let mut receiver = setup(window, &view, model);
-        let focus = modded(window, "e");
+        let focus = modded(window, "shift-e");
         press(window, &mut receiver, &focus);
         update(window, &view, |workspace, window, cx| {
             assert!(workspace.drawer_overlay_open, "the hidden Drawer shows");
