@@ -8640,7 +8640,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-agent"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "agentctl-protocol",
  "base64 0.22.1",
@@ -8660,7 +8660,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-architecture"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "proc-macro2",
  "serde",
@@ -8671,7 +8671,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-client-core"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8693,7 +8693,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-core"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "async-trait",
  "avt",
@@ -8724,7 +8724,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-gpui"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "agentctl-protocol",
  "anyhow",
@@ -8772,7 +8772,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-mobile"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -8796,7 +8796,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-remote"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "dirs 6.0.0",
  "nix 0.29.0",
@@ -8815,7 +8815,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-server"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "async-trait",
  "axum",
@@ -8853,7 +8853,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-transport"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -8864,7 +8864,7 @@ dependencies = [
 
 [[package]]
 name = "splitty-voice"
-version = "0.8.0-rc.3"
+version = "0.8.0-rc.4"
 dependencies = [
  "base64 0.22.1",
  "cpal",
