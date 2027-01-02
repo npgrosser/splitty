@@ -339,7 +339,7 @@ On `dock_pane` the server SHALL require an existing floating entry, SHALL remove
 - **THEN** the op is rejected with "floating entry not found"
 
 ### Requirement: Active Pane of a Stack
-When the active pane of a slot is removed from that slot, the server SHALL make the pane that takes its place in the order of the slot the active pane, or the last one when it was the last, or, when the removed pane is a viewer pane whose origin pane is in the slot, that origin pane. A native window whose shown tab leaves its group SHALL show that origin pane too, or else the tab of the group that it showed last before, as far as they are in the group and not put aside; only a window that showed no other tab of the group SHALL follow the server's active pane. It SHALL keep the order in which it showed the tabs for a new connection, but not for its next start; for a shown tab that has gone while the connection was lost, the server's active pane SHALL apply. Operations that place a pane into an existing stack (`move_pane` with `targetSlotId`, cross-slot `move_tab`, `dock_pane`) SHALL make the placed pane active as described in their requirements.
+When the active pane of a slot is removed from that slot, the server SHALL make the pane that takes its place in the order of the slot the active pane, or the last one when it was the last, or, when the removed pane is a viewer pane, the viewer pane it was opened from (`openerPaneId`) when that is in the slot, else its origin pane when that is. A native window whose shown tab leaves its group SHALL show these first too, or else the tab of the group that it showed last before, as far as they are in the group and not put aside; only a window that showed no other tab of the group SHALL follow the server's active pane. It SHALL keep the order in which it showed the tabs for a new connection, but not for its next start; for a shown tab that has gone while the connection was lost, the server's active pane SHALL apply. Operations that place a pane into an existing stack (`move_pane` with `targetSlotId`, cross-slot `move_tab`, `dock_pane`) SHALL make the placed pane active as described in their requirements.
 
 #### Scenario: Close the active tab
 - **WHEN** a slot holds `[p1, p2, p3]` with `p2` active and `p2` is closed
@@ -352,6 +352,10 @@ When the active pane of a slot is removed from that slot, the server SHALL make 
 #### Scenario: Close a document
 - **WHEN** a slot holds the terminal panes `p1` and `p2` and the active viewer pane `v1`, which was opened from `p2`, and `v1` is closed or moved to another slot
 - **THEN** the slot holds `[p1, p2]` with `p2` active
+
+#### Scenario: Close a document that was opened from another
+- **WHEN** a slot holds the terminal pane `p1`, the viewer pane `v1` opened from it and the active viewer pane `v2` opened from `v1`, and `v2` is closed, then `v1`
+- **THEN** `v1` is active after the first close, and `p1` after the second
 
 ### Requirement: Workspace Outlives Clients
 Screens, panes and sessions SHALL belong to the server's workspace, not to individual clients. A client disconnecting SHALL NOT remove or change any screen, pane or session, and every connected client SHALL observe the same workspace. Whether the workspace survives a server restart is defined by `server-modes`.

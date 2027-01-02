@@ -54,7 +54,7 @@ When a page of a host navigates to another port of `localhost`, the window SHALL
 - **THEN** the page has ended, this program gets no request and no cookie of the page, and the pane offers to open the page again
 
 ### Requirement: Opening A Page
-Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, a web address that an agent names in its chat, a port in the list of the host whose screen is in view, and an address that the user enters in the command palette. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back.
+Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, a web address that an agent names in its chat, a port in the list of the host whose screen is in view, and an address that the user enters in the command palette. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back. A port of the list and an entered address SHALL be opened from the document that has the keyboard, or else from the terminal in use.
 
 The user can enter another `http` or `https` address in the pane. The record keeps the address that the pane was opened with.
 
@@ -65,6 +65,10 @@ The user can enter another `http` or `https` address in the pane. The record kee
 #### Scenario: By its address
 - **WHEN** the user enters `example.com/docs` in the command palette while terminal pane `p1` has the keyboard
 - **THEN** the page `https://example.com/docs` becomes the active tab of `p1`'s slot and is loaded at once
+
+#### Scenario: By its address beside a document
+- **WHEN** a slot holds `[p1, v1, p2]`, and the user enters an address in the command palette while the document `v1` has the keyboard
+- **THEN** the slot holds `[p1, v1, page, p2]` with the page active, and `v1` is active again when the page is closed
 
 ### Requirement: Pages That Programs Open
 A page that a program of a host has opened SHALL NOT be loaded before the user has asked for it in the pane or has opened a page of the same server. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead. The same SHALL hold for a page of a server elsewhere that a program of a host has opened.

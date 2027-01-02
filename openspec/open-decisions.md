@@ -8,6 +8,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Documents next to their source](changes/open-beside-source/design.md) OBS-1** (2027-01-02, provisional, tbd): a document that is shown again takes the document that showed it last as the one it goes back to when it closes, and its terminal when a terminal did. Alternative: the first one stays.
 - **[Open Screens on other devices](specs/server-modes/spec.md#requirement-open-desktop-on-other-devices) RDS-9 to RDS-18** (2027-01-01, provisional, tbd). See `reach-desktop-screens/design.md`.
   - **RDS-9** The setting is called `remote.reachOpenScreens` and is on. Off by default, it would be missed exactly when it is needed. Off stands in a file of its own, `reach-open-screens.off`, which earlier versions leave alone.
   - **RDS-10** A device is named by its host name, a phone by its model. Alternative: the address alone, which nobody recognizes.
