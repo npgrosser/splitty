@@ -523,7 +523,7 @@ mod linux_tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
     use tokio::net::{TcpStream, UnixListener};
@@ -531,34 +531,10 @@ mod linux_tests {
 
     use super::linux::{prepare_in, run, Options, Owner};
     use super::{Failure, READY};
+    use crate::hub::testing::{free_port, freed};
 
     fn uid() -> u32 {
         nix::unistd::getuid().as_raw()
-    }
-
-    /// A port nothing listens on, each once and outside the kernel's
-    /// automatic range, so that no parallel test binding port 0 takes it
-    /// before the relay binds it. The hub's tests take theirs from 20000 to
-    /// 29999 (`hub::testing::free_port`); these come from 30000 on.
-    fn free_port() -> u16 {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(30000);
-        let automatic: Vec<u16> = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-            .unwrap()
-            .split_whitespace()
-            .map(|number| number.parse().unwrap())
-            .collect();
-        loop {
-            let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            assert!(number < 32000, "relay fixture port pool exhausted");
-            let port = u16::try_from(number).expect("bounded fixture port");
-            if (automatic[0]..=automatic[1]).contains(&port) {
-                continue;
-            }
-            if StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
-                return port;
-            }
-        }
     }
 
     fn private_dir(root: &Path) -> PathBuf {
@@ -670,7 +646,13 @@ mod linux_tests {
         drop(std::os::unix::net::UnixListener::bind(&stale).expect("stale"));
         let live = dir.join("1111111111111111.sock");
         let _served = std::os::unix::net::UnixListener::bind(&live).expect("live");
-        prepare_in(&dir, &tcp, Duration::ZERO).expect("prepared again");
+        // A program that a parallel test starts holds a copy of the listener
+        // until it runs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stale.exists() && Instant::now() < deadline {
+            prepare_in(&dir, &tcp, Duration::ZERO).expect("prepared again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!stale.exists(), "the stale socket is removed");
         assert!(live.exists(), "the served socket stays");
 
@@ -774,10 +756,7 @@ mod linux_tests {
             "{}",
             running.line
         );
-        assert!(
-            StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(),
-            "nothing listens on the port"
-        );
+        assert!(freed(port), "nothing listens on the port");
     }
 
     #[tokio::test]
@@ -815,9 +794,6 @@ mod linux_tests {
             .expect("ended after silence");
         assert!(ended.expect("relay").is_ok());
         assert!(!socket.exists());
-        assert!(
-            StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(),
-            "the port is free again"
-        );
+        assert!(freed(port), "the port is free again");
     }
 }

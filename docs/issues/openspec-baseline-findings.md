@@ -890,13 +890,10 @@ that area touches them.
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
   full run under load (2026-12-25): the job counted as exited, and its logs did not have its output yet. It did not
   fail in 136 repeats, 96 of them eight at a time. Not investigated.
-- `hub::forwards::tests::cancelled_stop_keeps_cleanup_ordered_before_an_acknowledged_second_stop` in
-  `splitty-server` failed once in a full run under load (2027-01-02): the local port was in use when the test opened
-  the forward again, right after the stop that it had waited for. It passed three times alone. Not investigated.
-- `host::relay::linux_tests::prepare_makes_a_private_directory_and_removes_stale_sockets` in `splitty-server`
-  failed once in a full run under load (2027-01-02): a socket that the test had closed still took a connection. A
-  process that another test starts has a copy of it until it runs its program, which would explain that. It passed
-  eight times alone. Not investigated.
+- **Fixed (2027-01-02): tests of `splitty-server` found a port or a socket in use that they had just closed.** A
+  program that a parallel test starts has a copy of every listener until it runs, and the tests of Git start many.
+  Beside those the tests of `host::relay` failed in 9 of 43 runs. They now take their ports without listening on
+  them, and `hub::testing::freed` also waits for the copies of its own listener.
 - **Fixed (2027-01-01): two test runs of `splitty-server` at once took each other's ports.** `free_port` handed out
   the same ones from 20000 on in every process. Each process now starts at a place of its own in the range.
 - An attachment in the process tests of `splitty-server` ended with status 1 after `Ctrl+\` twice in a full run

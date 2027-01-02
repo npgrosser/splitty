@@ -29,12 +29,12 @@ use super::{Connector, Forwarding, HubError, VERSION};
 pub const WELCOME: &str = r#"{"type":"mux.welcome","clientId":"c1","screens":[]}"#;
 
 /// A port nothing listens on here, on `127.0.0.1` or `::1`, which a forward
-/// therefore takes as asked. The hub's and the HTTP tests take their ports
-/// from this one pool, each port once and outside the kernel's automatic
-/// range: a port that a test frees is not handed to a parallel test, through
-/// the pool or through binding port 0, before the test has seen it free
-/// again. The relay's tests have a pool of their own from 30000 on. Test
-/// processes start at different places, so that two at once rarely meet.
+/// therefore takes as asked. The hub's, the relay's and the HTTP tests take
+/// their ports from this one pool, each port once and outside the kernel's
+/// automatic range: a port that a test frees is not handed to a parallel
+/// test, through the pool or through binding port 0, before the test has seen
+/// it free again. Test processes start at different places, so that two at
+/// once rarely meet.
 ///
 /// Asking by a connection leaves nothing behind. A listener to try the port
 /// would be copied into a program that a parallel test starts just then, and
@@ -58,27 +58,36 @@ pub fn free_port() -> u16 {
         if (automatic[0]..=automatic[1]).contains(&port) {
             continue;
         }
-        let listens = |address: std::net::IpAddr| {
-            std::net::TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(1))
-                .is_ok()
-        };
-        if !listens(std::net::Ipv4Addr::LOCALHOST.into())
-            && !listens(std::net::Ipv6Addr::LOCALHOST.into())
+        if !listens(std::net::Ipv4Addr::LOCALHOST.into(), port)
+            && !listens(std::net::Ipv6Addr::LOCALHOST.into(), port)
         {
             return port;
         }
     }
 }
 
+fn listens(address: std::net::IpAddr, port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(1)).is_ok()
+}
+
 /// Whether the local `port` is free, or is within a moment: a program that a
 /// parallel test starts holds a copy of a closed listener until it runs.
 pub fn freed(port: u16) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let waits = || {
+        std::thread::sleep(Duration::from_millis(5));
+        std::time::Instant::now() < deadline
+    };
     while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
-        if std::time::Instant::now() > deadline {
+        if !waits() {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The listener of this look can have such a copy as well.
+    while listens(std::net::Ipv4Addr::LOCALHOST.into(), port) {
+        if !waits() {
+            return false;
+        }
     }
     true
 }
