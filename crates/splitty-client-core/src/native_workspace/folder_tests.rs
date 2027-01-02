@@ -410,23 +410,37 @@ async fn files_go_up_under_their_names_and_replace_only_what_the_user_has_seen()
         (3, Some("by an agent"))
     );
 
-    // Two folders of one name are one there, also with a name of its own.
-    for (name, text) in [("one/docs/a", "a"), ("two/docs/b", "b")] {
-        write(bench.here(name), text);
+    // Folders of one name stay apart. Each with a file that is there gets a name
+    // of its own, and only those.
+    for name in ["one/docs/a", "two/docs/a", "two/docs/b", "three/docs/c"] {
+        write(bench.here(name), name);
     }
     write(bench.there("docs/a"), "old");
-    let files = chosen(&["one/docs", "two/docs"].map(|name| bench.here(name)));
+    let files = ["one/docs", "two/docs", "three/docs"].map(|name| bench.here(name));
+    let files = chosen(&files);
     let taken = look(link, &folder, &files).await.unwrap();
     let done = upload(link, &folder, &files, &taken, Decision::KeepBoth, &report)
         .await
         .unwrap();
-    assert_eq!((done.names, done.failed), (vec!["docs (2)".into()], vec![]));
+    assert_eq!(done.names, ["docs", "docs (2)", "docs (3)"]);
+    assert_eq!((done.files, done.failed), (4, vec![]));
+    let mut new = ["docs (2)", "docs (3)"].map(|name| {
+        let [a, b, c] = ["a", "b", "c"].map(|file| text(&format!("{name}/{file}")));
+        (a.unwrap(), b, c)
+    });
+    new.sort();
+    let of = |name: &str| name.to_owned();
+    assert_eq!(
+        new,
+        [
+            (of("one/docs/a"), None, None),
+            (of("two/docs/a"), Some(of("two/docs/b")), None)
+        ]
+    );
     for (name, expected) in [
-        ("docs (2)/a", Some("a")),
-        ("docs (2)/b", Some("b")),
         ("docs/a", Some("old")),
         ("docs/b", None),
-        ("docs (3)/b", None),
+        ("docs/c", Some("three/docs/c")),
     ] {
         assert_eq!(text(name).as_deref(), expected, "{name}");
     }

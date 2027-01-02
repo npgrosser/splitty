@@ -28,7 +28,7 @@ pub(super) fn read(
     let Ok(_scan) = budget.reserve(4 * MAX_PATHS, false) else {
         return Answer::Failed(Code::Busy);
     };
-    let bytes = match walk(&path, Instant::now() + TIME)
+    let bytes = match walk(&path, Instant::now() + TIME, MAX_ENTRIES)
         .and_then(|tree| serde_json::to_vec(&tree).map_err(|_| Code::Unreadable))
     {
         Ok(bytes) if bytes.len() as u64 <= super::MAX_FILE_BYTES => bytes,
@@ -43,7 +43,7 @@ pub(super) fn read(
     })
 }
 
-fn walk(root: &str, until: Instant) -> Result<Tree, Code> {
+fn walk(root: &str, until: Instant, most: usize) -> Result<Tree, Code> {
     let mut tree = Tree::default();
     let mut room = MAX_PATHS;
     // Folders to read, by their path below the root; the last one is next, so
@@ -54,18 +54,38 @@ fn walk(root: &str, until: Instant) -> Result<Tree, Code> {
             "" => root.to_owned(),
             below => format!("{}/{below}", root.trim_end_matches('/')),
         };
+        let left = most - tree.entries.len();
         let listed = fs::read_dir(&path).and_then(|all| {
-            let mut items = Vec::new();
+            let (mut items, mut left_out) = (Vec::new(), 0);
             for item in all {
-                if items.len() > MAX_ENTRIES || Instant::now() > until {
+                if Instant::now() > until {
                     return Ok(None);
                 }
-                items.push(item?);
+                let item = item?;
+                let name = item.file_name().into_string().ok();
+                if name.as_deref().is_some_and(is_unfinished) {
+                    continue;
+                }
+                let name = name.filter(|name| child(&path, name).is_some());
+                // Without following a link.
+                let kind = item.file_type().ok().and_then(|kind| match kind {
+                    kind if kind.is_dir() => Some(Kind::Folder),
+                    kind if kind.is_file() => Some(Kind::File),
+                    _ => None,
+                });
+                let Some((name, kind)) = name.zip(kind) else {
+                    left_out += 1;
+                    continue;
+                };
+                if items.len() == left {
+                    return Ok(None);
+                }
+                items.push((name, kind, item));
             }
-            Ok(Some(items))
+            Ok(Some((items, left_out)))
         });
-        let mut items = match listed {
-            Ok(Some(items)) => items,
+        let (mut items, left_out) = match listed {
+            Ok(Some(found)) => found,
             // It is read no further than a tree can go.
             Ok(None) => {
                 tree.incomplete = true;
@@ -84,30 +104,17 @@ fn walk(root: &str, until: Instant) -> Result<Tree, Code> {
                 continue;
             }
         };
-        items.sort_by_key(fs::DirEntry::file_name);
+        tree.left_out += left_out;
+        items.sort_by(|(one, ..), (other, ..)| one.cmp(other));
         let mut folders = Vec::new();
-        for item in items {
-            if tree.entries.len() == MAX_ENTRIES || Instant::now() > until {
+        for (name, kind, item) in items {
+            if Instant::now() > until {
                 tree.incomplete = true;
                 return Ok(tree);
             }
-            let name = item.file_name().into_string().ok();
-            if name.as_deref().is_some_and(is_unfinished) {
-                continue;
-            }
-            let name = name.filter(|name| child(&path, name).is_some());
-            // Without following a link.
-            let (Some(name), Ok(meta)) = (name, item.metadata()) else {
+            let Ok(meta) = item.metadata() else {
                 tree.left_out += 1;
                 continue;
-            };
-            let kind = match meta.file_type() {
-                kind if kind.is_dir() => Kind::Folder,
-                kind if kind.is_file() => Kind::File,
-                _ => {
-                    tree.left_out += 1;
-                    continue;
-                }
             };
             let below = match folder.as_str() {
                 "" => name,
@@ -161,7 +168,8 @@ mod tests {
         fs::create_dir(at(".0123456789abcdef.splitty-upload")).unwrap();
         nix::unistd::mkfifo(&at("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
         let root = dir.path().to_str().unwrap();
-        let tree = walk(root, soon()).unwrap();
+        // What is left out takes no room.
+        let tree = walk(root, soon(), 8).unwrap();
         assert!(tree.valid_for(root));
         let entries: Vec<_> = tree
             .entries
@@ -186,14 +194,19 @@ mod tests {
         assert_eq!(tree.entries[3].version, Some(now));
         assert_eq!(tree.entries[1].version, None);
 
+        for most in 0..8 {
+            assert!(walk(root, soon(), most).unwrap().incomplete, "{most}");
+        }
+
         // What cannot be read is counted. To root nothing is closed.
         fs::set_permissions(at("closed"), fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read_dir(at("closed")).is_err() {
-            assert_eq!(walk(root, soon()).unwrap().left_out, 4);
+            assert_eq!(walk(root, soon(), 8).unwrap().left_out, 4);
         }
         fs::set_permissions(at("closed"), fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(walk(root, Instant::now() - TIME).unwrap().incomplete);
-        assert_eq!(walk("/nowhere/at/all", soon()), Err(Code::NotFound));
-        assert_eq!(walk(at("z").to_str().unwrap(), soon()), Err(Code::NotAFile));
+        assert!(walk(root, Instant::now() - TIME, 8).unwrap().incomplete);
+        assert_eq!(walk("/nowhere/at/all", soon(), 8), Err(Code::NotFound));
+        let file = at("z");
+        assert_eq!(walk(file.to_str().unwrap(), soon(), 8), Err(Code::NotAFile));
     }
 }

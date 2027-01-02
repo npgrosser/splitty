@@ -115,7 +115,7 @@ async fn below(
         .iter()
         .map(|it| (it.path.as_str(), it))
         .collect();
-    let items = chosen.items.iter().filter(|item| item.root == root.root);
+    let items = chosen.items.iter().filter(|item| item.of == root.of);
     let found = items.filter_map(|item| {
         let entry = there.get(item.below.as_str())?;
         let is_folder = entry.kind == Kind::Folder;
@@ -139,11 +139,11 @@ pub async fn upload(
     report: &Report,
 ) -> Result<Uploaded, String> {
     let is_taken = |item: &Item| taken.files.contains_key(&item.path());
-    let conflicts: HashSet<&str> = chosen
+    let conflicts: HashSet<usize> = chosen
         .items
         .iter()
         .filter(|item| decision == Decision::KeepBoth && is_taken(item))
-        .map(|item| item.root.as_str())
+        .map(|item| item.of)
         .collect();
     let all = Mutex::new(Uploaded::default());
     let fail = |path: String, code: String| {
@@ -162,17 +162,14 @@ pub async fn upload(
     });
 
     // The folders first, one level after the other.
-    let made = Mutex::new(HashMap::<String, String>::new());
+    let made = Mutex::new(Made::new());
     let mut folders: Vec<_> = chosen.items.iter().filter(|item| item.is_folder).collect();
     let depth = |item: &&Item| item.path().split('/').count();
     folders.sort_by_cached_key(|item| (depth(item), item.path()));
-    // Two that were chosen in different places can have one name, and are one
-    // folder there.
-    folders.dedup_by_key(|item| item.path());
     for level in folders.chunk_by(|one, other| depth(one) == depth(other)) {
         each(level, |item| {
             let (made, fail, arrived) = (&made, &fail, &arrived);
-            let is_new = item.below.is_empty() && conflicts.contains(item.root.as_str());
+            let is_new = item.below.is_empty() && conflicts.contains(&item.of);
             async move {
                 let Some(within) = place(directory, item, made) else {
                     return Ok(());
@@ -180,7 +177,8 @@ pub async fn upload(
                 match make_folder(link, &within, item, is_new).await {
                     Ok(path) => {
                         arrived(item, &path);
-                        made.lock().expect("made").insert(item.path(), path);
+                        let of = (item.of, item.below.clone());
+                        made.lock().expect("made").insert(of, path);
                     }
                     Err(code) if is_of_one(&code) => fail(item.path(), code),
                     Err(code) => return Err(code),
@@ -195,7 +193,7 @@ pub async fn upload(
         let (made, fail, arrived, all) = (&made, &fail, &arrived, &all);
         let exact = Exact {
             mode: item.mode,
-            number: item.below.is_empty() && conflicts.contains(item.root.as_str()),
+            number: item.below.is_empty() && conflicts.contains(&item.of),
             replaces: match decision {
                 Decision::Replace => taken.files.get(&item.path()).cloned().flatten(),
                 _ => None,
@@ -233,16 +231,22 @@ pub async fn upload(
     let mut all = all.into_inner().expect("uploaded");
     all.failed.sort();
     all.names.sort();
+    // Two folders of one name become one where nothing is in the way.
+    all.names.dedup();
     Ok(all)
 }
 
+/// The folders there, by what was chosen and the path below that.
+type Made = HashMap<(usize, String), String>;
+
 /// The folder that `item` goes into, unless that could not be made.
-fn place(directory: &str, item: &Item, made: &Mutex<HashMap<String, String>>) -> Option<String> {
-    let path = item.path();
-    match path.rsplit_once('/') {
-        None => Some(directory.to_owned()),
-        Some((parent, _)) => made.lock().expect("made").get(parent).cloned(),
+fn place(directory: &str, item: &Item, made: &Mutex<Made>) -> Option<String> {
+    if item.below.is_empty() {
+        return Some(directory.to_owned());
     }
+    let parent = item.below.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let parent = (item.of, parent.to_owned());
+    made.lock().expect("made").get(&parent).cloned()
 }
 
 fn name(item: &Item) -> String {

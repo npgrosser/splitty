@@ -15,7 +15,10 @@ const MAX_NUMBER: u32 = 1000;
 /// A file or a folder that an upload takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-    /// The name of the chosen file or folder that it belongs to.
+    /// Which of the chosen files and folders it belongs to. Two that come from
+    /// different places can have one name.
+    pub of: usize,
+    /// The name of that one.
     pub root: String,
     /// Below `root`, with `/`; empty for that itself.
     pub below: String,
@@ -72,7 +75,7 @@ fn mode(_: &fs::Metadata) -> Option<u32> {
 /// only where the user has chosen it. Blocking.
 pub fn chosen(paths: &[PathBuf]) -> Chosen {
     let mut all = Chosen::default();
-    for path in paths {
+    for (of, path) in paths.iter().enumerate() {
         let root = path.file_name().and_then(|name| name.to_str());
         let root = root.filter(|name| child("/", name).is_some());
         let (Some(root), Ok(metadata)) = (root, fs::metadata(path)) else {
@@ -91,7 +94,8 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
                 continue;
             }
             if is_folder {
-                let Some((inside, left_out)) = list(&from, &below) else {
+                let room = MAX_ITEMS.saturating_sub(all.items.len() + 1 + waiting.len());
+                let Some((inside, left_out)) = list(&from, &below, room) else {
                     all.incomplete = true;
                     return all;
                 };
@@ -99,6 +103,7 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
                 all.left_out += left_out;
             }
             all.items.push(Item {
+                of,
                 root: root.to_owned(),
                 below,
                 is_folder,
@@ -113,34 +118,34 @@ pub fn chosen(paths: &[PathBuf]) -> Chosen {
 
 type Found = (PathBuf, String, fs::Metadata);
 
-/// What a folder holds, last first, and how much of it is left out. None for
-/// more than one upload takes.
-fn list(folder: &Path, below: &str) -> Option<(Vec<Found>, u64)> {
+/// The files and folders in a folder, last first, and how much of it is left
+/// out. None for more of them than there is `room` for.
+fn list(folder: &Path, below: &str, room: usize) -> Option<(Vec<Found>, u64)> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Some((Vec::new(), 1));
     };
     let mut left_out = 0;
     let mut found = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        if index == MAX_ITEMS {
-            return None;
-        }
+    for entry in entries {
         let named = entry.ok().and_then(|entry| {
             let name = entry.file_name().into_string().ok()?;
             child("/", &name)?;
             // Without following a link.
-            Some((entry.path(), name, entry.metadata().ok()?))
+            let metadata = entry.metadata().ok()?;
+            (metadata.is_dir() || metadata.is_file()).then(|| (entry.path(), name, metadata))
         });
-        match named {
-            Some((path, name, metadata)) => {
-                let below = match below {
-                    "" => name,
-                    below => format!("{below}/{name}"),
-                };
-                found.push((path, below, metadata));
-            }
-            None => left_out += 1,
+        let Some((path, name, metadata)) = named else {
+            left_out += 1;
+            continue;
+        };
+        if found.len() == room {
+            return None;
         }
+        let below = match below {
+            "" => name,
+            below => format!("{below}/{name}"),
+        };
+        found.push((path, below, metadata));
     }
     found.sort_by(|one, other| other.1.cmp(&one.1));
     Some((found, left_out))
@@ -371,5 +376,8 @@ mod tests {
         assert_eq!((all.files(), all.size(), all.left_out), (3, 5, 3));
         assert_eq!(all.items[4].mode, Some(0o750));
         assert!(!all.incomplete);
+        // What is left out takes no room.
+        let site = |room| list(&at("site"), "", room).map(|(found, out)| (found.len(), out));
+        assert_eq!([site(1), site(2)], [None, Some((2, 2))]);
     }
 }

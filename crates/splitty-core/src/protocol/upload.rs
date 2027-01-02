@@ -314,9 +314,7 @@ impl Upload {
         };
         Ok(Self {
             #[cfg(unix)]
-            within: destination
-                .as_ref()
-                .and_then(|_| fs::File::open(dir.parent()?).ok()),
+            within: destination.as_ref().and_then(|_| hold(dir.parent()?)),
             dir,
             path,
             file: Some(file),
@@ -397,6 +395,18 @@ impl Upload {
             Ok(std::mem::take(&mut self.path))
         }
     }
+}
+
+/// A handle of a folder, whatever name it gets. On Linux the folder does not
+/// have to be readable for that.
+#[cfg(unix)]
+fn hold(folder: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    options.custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
+    options.open(folder).ok()
 }
 
 impl Drop for Upload {
@@ -826,11 +836,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_upload_leaves_nothing_in_a_folder_that_has_moved() {
+        use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
         let at = |name: &str| tmp.path().join(name);
         fs::create_dir(at("0")).unwrap();
-        for (number, is_complete) in [(1, false), (2, true)] {
+        let closes = cfg!(target_os = "linux");
+        for (number, is_complete, is_closed) in [
+            (1, false, false),
+            (2, true, false),
+            (3, false, closes),
+            (4, true, closes),
+        ] {
             let (docs, moved) = (at(&format!("{}", number - 1)), at(&format!("{number}")));
+            // Nobody can list it, and files can be made in it all the same.
+            let mode = |mode| fs::Permissions::from_mode(mode);
+            fs::set_permissions(&docs, mode(if is_closed { 0o300 } else { 0o700 })).unwrap();
             let mut upload = Upload::begin_exact(&docs, "a", 2, Exact::default()).unwrap();
             upload.append(0, b"1").unwrap();
             fs::rename(&docs, &moved).unwrap();
@@ -840,7 +860,8 @@ mod tests {
             } else {
                 drop(upload);
             }
-            assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+            fs::set_permissions(&moved, mode(0o700)).unwrap();
+            assert_eq!(fs::read_dir(&moved).unwrap().count(), 0, "{number}");
         }
     }
 
