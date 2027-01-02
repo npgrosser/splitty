@@ -61,6 +61,9 @@ pub const MSG_VIEWER_READ: &str = "viewer.read";
 /// The text that the user has saved for a viewer pane's file (`viewer-panes`,
 /// Writing A Document).
 pub const MSG_VIEWER_WRITE: &str = "viewer.write";
+/// Move, rename or create entries of a folder that a viewer pane shows
+/// (`viewer-panes`, Arranging The Entries Of A Folder).
+pub const MSG_VIEWER_FILES: &str = "viewer.files";
 /// The anchors of a viewer pane's annotations in its document's source
 /// (`mux-protocol`, Review Texts And Anchors).
 pub const MSG_VIEWER_ANCHOR: &str = "viewer.anchor";
@@ -90,6 +93,8 @@ pub struct Request {
     pub size: Option<u64>,
     /// `upload`: where in the file the chunk starts.
     pub offset: u64,
+    /// `upload`, first chunk with a `dir`: keep the name as it is.
+    pub exact: Option<super::upload::Exact>,
     /// `activity`: every other connection is idle until its next activity.
     pub takeover: bool,
     /// `resize`: redraw the session even if its PTY size does not change.
@@ -447,6 +452,9 @@ pub enum ServerEvent {
         timestamp: i64,
         request_id: String,
         error: String,
+        /// What a client tells apart; older services send none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 
     // -- Commands -----------------------------------------------------------
@@ -730,12 +738,17 @@ impl ServerEvent {
         }
     }
 
-    pub fn upload_failed(request_id: impl Into<String>, error: impl Into<String>) -> Self {
+    pub fn upload_failed(
+        request_id: impl Into<String>,
+        error: impl Into<String>,
+        code: Option<&str>,
+    ) -> Self {
         Self::UploadFailed {
             id: generate_event_id(),
             timestamp: now_millis(),
             request_id: request_id.into(),
             error: error.into(),
+            code: code.map(str::to_owned),
         }
     }
 
@@ -841,7 +854,7 @@ mod tests {
             ServerEvent::image_failed("r1", "x"),
             ServerEvent::upload_progress("r1", 5),
             ServerEvent::upload_saved("r1", "/tmp/a"),
-            ServerEvent::upload_failed("r1", "x"),
+            ServerEvent::upload_failed("r1", "x", Some("exists")),
             ServerEvent::command(ClientCommand::PaneActivate {
                 pane_id: Some("p1".into()),
             }),

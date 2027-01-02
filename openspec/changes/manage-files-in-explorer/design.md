@@ -12,7 +12,7 @@ Everyday tidying without a terminal, and no way to lose a file by it. No second 
 
 ### One message
 
-`viewer.files { requestId, paneId }` on a pane that names a folder, with exactly one of
+`viewer.files { requestId, paneId, action }` on a pane that names a folder, where `action` has exactly one of
 
 - `move: { entries: string[], directory: string }`, at most 1,000 absolute paths into an absolute folder,
 - `rename: { path: string, name: string }`,
@@ -22,9 +22,11 @@ The answer `viewer.files_done { requestId, done: { from?: string, to: string }[]
 
 Every path is absolute and passes the rule for viewer paths; every new name is one component that a listing would show. The service runs these requests in one line with the saves of the connection, so that a save and a move of the same file never overlap.
 
+A relay ends the connection to a host when it meets an operation that it does not know. An app can be newer than its local service, and a host newer than both. The client therefore counts a capability that brings a new operation as offered by a host only where its local service offers it too.
+
 ### Never in the place of another
 
-A move or a new name uses the system's rename that fails where something has the name (`renameat2` with `RENAME_NOREPLACE`, `renamex_np` with `RENAME_EXCL`). Where a file system does not know it, a file is linked under its new name before the old one goes, and for a folder the name is checked first. A name that differs from the old one only in case is allowed where both are the same entry. A link is moved itself, not what it leads to. Another file system answers `other_disk`, a folder into itself `invalid`. What has moved before a failure stays moved, and the answer says so.
+A move or a new name uses the system's rename that fails where something has the name (`renameat2` with `RENAME_NOREPLACE`, `renamex_np` with `RENAME_EXCL`). A file system that does not know it (NFS, drives of Windows in WSL) gets a look at the name and then an ordinary rename, as file managers do. Linking a file under its new name and removing the old one would never replace a target, but would remove what an agent has put in the place of the source in between. A name that differs from the old one only in case is allowed where both are the same entry. A link is moved itself, not what it leads to. Another file system answers `other_disk`, a folder into itself `invalid`. What has moved before a failure stays moved, and the answer says so.
 
 ### In the window
 
@@ -43,7 +45,8 @@ A move or a new name uses the system's rename that fails where something has the
 - A drag can end in the wrong folder. The target is marked, nothing is replaced, and the notice undoes it.
 - A process that has the file open keeps writing to it in its new place, as after `mv`.
 - Panes that show a moved file say that it is gone. They are not redirected.
-- Between the check and the rename of a folder on a file system without the exclusive rename, another program can create that name. An empty folder would then be replaced, a file or a folder with content never.
+- On a file system without the exclusive rename another program can create the name between the look and the rename. A file or an empty folder made in that moment would be replaced.
+- *Undo* moves back whatever has the new name by then, also a version that an agent has written since. That is what undoing a move means, and nothing is replaced by it.
 
 ## Architecture impact
 

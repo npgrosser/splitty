@@ -373,6 +373,7 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "file.read",
     "viewer.read",
     "viewer.write",
+    "viewer.files",
     "viewer.anchor",
     "viewer.review",
     "viewer.review_answer",

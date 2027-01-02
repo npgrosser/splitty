@@ -96,6 +96,8 @@ pub enum MessageType {
     ViewerChunk,
     #[serde(rename = "viewer.written")]
     ViewerWritten,
+    #[serde(rename = "viewer.files_done")]
+    ViewerFilesDone,
     #[serde(rename = "viewer.unchanged")]
     ViewerUnchanged,
     #[serde(rename = "viewer.anchored")]
@@ -188,7 +190,7 @@ mod tests {
             ImageFailed => event(ServerEvent::image_failed("r1", "x")),
             UploadProgress => event(ServerEvent::upload_progress("r1", 1)),
             UploadSaved => event(ServerEvent::upload_saved("r1", "/tmp/a")),
-            UploadFailed => event(ServerEvent::upload_failed("r1", "x")),
+            UploadFailed => event(ServerEvent::upload_failed("r1", "x", None)),
             Command => event(ServerEvent::command(
                 super::super::ClientCommand::PaneActivate { pane_id: None },
             )),
@@ -241,6 +243,9 @@ mod tests {
             ViewerReviewed => json!({"type":"viewer.reviewed","requestId":"r1","paneId":"v1",
                 "version":"v","text":"","count":0,"entries":[]}),
             ViewerWritten => json!({"type":"viewer.written","requestId":"r1","version":"v"}),
+            ViewerFilesDone => {
+                json!({"type":"viewer.files_done","requestId":"r1","done":[],"failed":[]})
+            }
             ViewerFailed => json!({"type":"viewer.failed","requestId":"r1","code":"unknown_pane",
                 "error":"x"}),
             ViewerReviewAnswered => json!({"type":"viewer.review_answered","paneId":"v1",
@@ -298,6 +303,7 @@ mod tests {
             FileClosed,
             ViewerChunk,
             ViewerWritten,
+            ViewerFilesDone,
             ViewerUnchanged,
             ViewerAnchored,
             ViewerReviewed,

@@ -29,6 +29,20 @@ impl Browse {
     }
 }
 
+/// `f-<size>-<mtime ns>-<inode>`: the version of a file as reads name it.
+pub fn file_version(metadata: &std::fs::Metadata) -> String {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(metadata);
+    #[cfg(not(unix))]
+    let inode = 0_u64;
+    format!("f-{}-{modified}-{inode}", metadata.len())
+}
+
 /// A listing supplies a basename only. Never let a peer append a second
 /// component, even if the resulting path would pass an absolute path check.
 pub fn child(directory: &str, name: &str) -> Option<String> {

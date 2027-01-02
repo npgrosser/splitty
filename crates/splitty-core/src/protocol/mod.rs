@@ -17,6 +17,7 @@
 pub mod capability;
 pub mod changes;
 pub mod dispatcher;
+pub mod entries;
 pub mod folders;
 pub mod html_assets;
 pub mod message_type;
@@ -24,8 +25,10 @@ mod messages;
 pub mod notice;
 pub mod notify;
 pub mod paste;
+pub mod rename;
 pub mod session;
 pub mod sizing;
+pub mod tree;
 pub mod upload;
 
 pub use messages::*;

@@ -13,15 +13,19 @@
 //!
 //! `viewer.write` saves what the user has changed in the file (Writing A
 //! Document), one file at a time.
+//!
+//! `viewer.files` moves, renames and creates entries of a folder (Arranging
+//! The Entries Of A Folder), in one line with the saves.
+mod arrange;
 mod assets;
 mod changes;
 mod folders;
 mod git;
+mod tree;
 mod write;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -33,7 +37,8 @@ use splitty_core::mux::{
     AnnotationAnchor, RenderedPassage, ReviewRequest, SentEntry, Store, Verdict, ViewerSource,
     ViewerState, RENDERED_PASSAGE_LIMIT, VIEWER_TEXT_LIMIT,
 };
-use splitty_core::protocol::folders::Browse;
+use splitty_core::protocol::entries;
+use splitty_core::protocol::folders::{file_version, Browse};
 use splitty_transport::budget::{ConnectionBudget, Lease};
 use tokio::sync::Semaphore;
 
@@ -82,6 +87,8 @@ pub enum Code {
     Exists,
     ReadOnly,
     NoSpace,
+    /// The folder is on another file system.
+    OtherDisk,
 }
 
 impl Code {
@@ -103,6 +110,7 @@ impl Code {
             Code::Exists => "There is something with this name already",
             Code::ReadOnly => "The file may not be written",
             Code::NoSpace => "There is no room left for the file",
+            Code::OtherDisk => "The folder is on another file system",
         }
     }
 }
@@ -126,6 +134,8 @@ struct ReadRequest {
     /// The place of the file among a pane's pictures.
     picture: usize,
     browse: Option<Browse>,
+    /// All that is below the folder instead of its entries.
+    tree: bool,
     html_assets: Option<splitty_core::protocol::html_assets::Request>,
     changes: Option<splitty_core::protocol::changes::Request>,
     at: Position,
@@ -145,6 +155,8 @@ impl ReadRequest {
             media: bool,
             range_bytes: Option<u64>,
             browse: Option<Browse>,
+            #[serde(default)]
+            tree: bool,
             html_assets: Option<splitty_core::protocol::html_assets::Request>,
             changes: Option<splitty_core::protocol::changes::Request>,
             offset: u64,
@@ -173,6 +185,11 @@ impl ReadRequest {
                                 .is_none_or(|target| target.name.is_some())
                             && !(read.version.is_some() && read.if_version.is_some())
                     })
+                    && (!read.tree
+                        || read.changes.is_none()
+                            && !read.media
+                            && read.range_bytes.is_none()
+                            && read.browse.as_ref().is_some_and(|it| it.name.is_none()))
                     && (read.changes.is_none()
                         || read.picture == 0
                             && !read.media
@@ -184,6 +201,7 @@ impl ReadRequest {
                     pane_id: read.pane_id,
                     picture: read.picture,
                     browse: read.browse,
+                    tree: read.tree,
                     html_assets: read.html_assets,
                     changes: read.changes,
                     at: Position {
@@ -218,6 +236,7 @@ enum Answer {
     Written {
         version: String,
     },
+    Arranged(entries::Outcome<Code>),
     Anchored {
         pane_id: String,
         version: String,
@@ -252,6 +271,12 @@ enum Wire<'a> {
     Written {
         request_id: &'a str,
         version: &'a str,
+    },
+    #[serde(rename = "viewer.files_done", rename_all = "camelCase")]
+    Arranged {
+        request_id: &'a str,
+        #[serde(flatten)]
+        outcome: &'a entries::Outcome<Code>,
     },
     #[serde(rename = "viewer.anchored", rename_all = "camelCase")]
     Anchored {
@@ -329,6 +354,7 @@ impl Reads {
                 pane_id,
                 picture,
                 browse,
+                tree,
                 html_assets,
                 changes,
                 at,
@@ -364,8 +390,9 @@ impl Reads {
                                 && (!at.media || at.range_bytes.is_some())
                                 && html_assets.is_none() =>
                         {
-                            tokio::task::spawn_blocking(move || {
-                                folders::read(&path, &request, &at, &budget)
+                            tokio::task::spawn_blocking(move || match tree {
+                                true => tree::read(&path, &request, &at, &budget),
+                                false => folders::read(&path, &request, &at, &budget),
                             })
                             .await
                             .unwrap_or(Answer::Failed(Code::Unreadable))
@@ -422,26 +449,44 @@ impl Reads {
 impl Reads {
     /// Answer `viewer.write` off the message loop, one after the other.
     pub(super) fn write(&self, value: &Value) {
-        let request = match write::WriteRequest::parse(value) {
-            Ok(request) => request,
-            Err(request_id) => {
-                return send(&self.sender, &request_id, Answer::Failed(Code::Invalid))
+        match write::WriteRequest::parse(value) {
+            Ok(request) => {
+                let (id, pane) = (request.request_id.clone(), request.pane_id.clone());
+                self.change(id, pane, move |source| request.answer(source));
             }
-        };
+            Err(id) => send(&self.sender, &id, Answer::Failed(Code::Invalid)),
+        }
+    }
+
+    /// Answer `viewer.files`, in one line with the saves: a file is not moved
+    /// while it is written.
+    pub(super) fn arrange(&self, value: &Value) {
+        match arrange::Request::parse(value) {
+            Ok(request) => {
+                let (id, pane) = (request.request_id.clone(), request.pane_id.clone());
+                self.change(id, pane, move |source| request.answer(source));
+            }
+            Err(id) => send(&self.sender, &id, Answer::Failed(Code::Invalid)),
+        }
+    }
+
+    /// Carry out a change of the user's files for a pane, after those before it.
+    fn change(
+        &self,
+        request_id: String,
+        pane_id: String,
+        work: impl FnOnce(&ViewerSource) -> Answer + Send + 'static,
+    ) {
         let Ok(permit) = self.writes.clone().try_acquire_owned() else {
-            let busy = Answer::Failed(Code::Busy);
-            return send(&self.sender, &request.request_id, busy);
+            return send(&self.sender, &request_id, Answer::Failed(Code::Busy));
         };
-        let source = self
-            .store
-            .viewer_source(&PaneId::from(request.pane_id.clone()));
+        let source = self.store.viewer_source(&PaneId::from(pane_id));
         let (sender, writing) = (self.sender.clone(), self.writing.clone());
         tokio::spawn(async move {
             let _turn = writing.acquire_owned().await;
-            let request_id = request.request_id.clone();
             let answer = match source {
                 None => Answer::Failed(Code::UnknownPane),
-                Some(source) => tokio::task::spawn_blocking(move || request.answer(&source))
+                Some(source) => tokio::task::spawn_blocking(move || work(&source))
                     .await
                     .unwrap_or(Answer::Failed(Code::Unreadable)),
             };
@@ -690,6 +735,10 @@ fn send(sender: &ClientSender, request_id: &str, answer: Answer) {
             request_id,
             version,
         },
+        Answer::Arranged(outcome) => Wire::Arranged {
+            request_id,
+            outcome,
+        },
         Answer::Anchored {
             pane_id,
             version,
@@ -788,20 +837,6 @@ fn read_text(at: &Position, text: &str, budget: &ConnectionBudget) -> Answer {
 fn text_version(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     format!("t-{}-{}", text.len(), hex::encode(&digest[..8]))
-}
-
-/// `f-<size>-<mtime ns>-<inode>` of an opened file.
-fn file_version(metadata: &std::fs::Metadata) -> String {
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    #[cfg(unix)]
-    let inode = std::os::unix::fs::MetadataExt::ino(metadata);
-    #[cfg(not(unix))]
-    let inode = 0_u64;
-    format!("f-{}-{modified}-{inode}", metadata.len())
 }
 
 /// The answer to a read of a document of `size` bytes at `version`, with
@@ -1579,6 +1614,122 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&shown).unwrap(), "new");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_window_arranges_the_entries_of_a_folder_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        for name in ["a.txt", "b.txt"] {
+            fs::write(at(name), name).unwrap();
+        }
+        fs::create_dir(at("docs")).unwrap();
+        fs::write(at("docs/b.txt"), "kept").unwrap();
+        let store = store_showing(&[
+            ("folder", file(dir.path())),
+            ("file", file(Path::new(&at("a.txt")))),
+            (
+                "text",
+                json!({"kind": "text", "title": "Note", "text": "note"}),
+            ),
+        ]);
+        let (reads, mut rx) = reads(store);
+        let ask = |pane: &str, action: Value| {
+            reads.arrange(&json!({"type": "viewer.files", "requestId": "f1",
+                "paneId": pane, "action": action}));
+        };
+        let to_docs = json!({"move": {"entries": [at("a.txt"), at("b.txt")],
+            "directory": at("docs")}});
+        for (pane, code) in [
+            ("file", "not_a_file"),
+            ("text", "invalid"),
+            ("nobody", "unknown_pane"),
+        ] {
+            ask(pane, to_docs.clone());
+            assert_eq!(answer(&mut rx).await["code"], code, "{pane}");
+        }
+        ask("folder", to_docs);
+        assert_eq!(
+            answer(&mut rx).await,
+            json!({"type": "viewer.files_done", "requestId": "f1",
+                "done": [{"from": at("a.txt"), "to": at("docs/a.txt")}],
+                "failed": [{"path": at("b.txt"), "code": "exists"}]})
+        );
+        assert_eq!(fs::read_to_string(at("docs/b.txt")).unwrap(), "kept");
+
+        ask(
+            "folder",
+            json!({"createFolder": {"directory": at("docs"), "name": "new"}}),
+        );
+        let made = answer(&mut rx).await;
+        assert_eq!(made["done"], json!([{"to": at("docs/new")}]));
+        for action in [
+            json!({"rename": {"path": at("b.txt"), "name": "../c"}}),
+            json!({"remove": {"path": at("b.txt")}}),
+            json!(null),
+        ] {
+            ask("folder", action);
+            let failed = answer(&mut rx).await;
+            assert_eq!(
+                (&failed["type"], &failed["code"]),
+                (&json!("viewer.failed"), &json!("invalid"))
+            );
+        }
+        assert!(Path::new(&at("b.txt")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_pane_reads_all_that_is_below_a_folder_in_chunks() {
+        use splitty_core::protocol::tree::Tree;
+        let dir = tempfile::tempdir().unwrap();
+        let long = "n".repeat(150);
+        for folder in 0..3 {
+            let folder = dir.path().join(format!("{folder}"));
+            fs::create_dir(&folder).unwrap();
+            for index in 0..2000 {
+                fs::write(folder.join(format!("{index} {long}")), "x").unwrap();
+            }
+        }
+        let root = dir.path().to_str().unwrap();
+        let (reads, mut rx) = reads(store_showing(&[("folder", file(dir.path()))]));
+        let ask = |tree: Value, version: Option<&str>, offset: usize| {
+            let mut read = json!({"requestId": "t", "paneId": "folder", "offset": offset,
+                "browse": {"directory": root}, "tree": tree});
+            if let Some(version) = version {
+                read["version"] = json!(version);
+            }
+            reads.read(&read);
+        };
+        let (mut bytes, mut version) = (Vec::new(), None::<String>);
+        let mut chunks = 0;
+        loop {
+            ask(json!(true), version.as_deref(), bytes.len());
+            let chunk = answer(&mut rx).await;
+            assert_eq!(chunk["type"], "viewer.chunk", "{chunk}");
+            version = chunk["version"].as_str().map(str::to_owned);
+            bytes.extend(decoded(&chunk));
+            chunks += 1;
+            if chunk["eof"] == true {
+                break;
+            }
+        }
+        // More than a listing may have, so it takes several answers.
+        assert!(chunks > 1);
+        let tree: Tree = serde_json::from_slice(&bytes).unwrap();
+        assert!(tree.valid_for(root) && !tree.incomplete);
+        assert_eq!((tree.entries.len(), tree.size()), (3 + 3 * 2000, 6000));
+
+        for read in [
+            json!({"requestId": "t", "paneId": "folder", "offset": 0, "tree": true}),
+            json!({"requestId": "t", "paneId": "folder", "offset": 0, "tree": true,
+                "browse": {"directory": root, "name": "0"}}),
+            json!({"requestId": "t", "paneId": "folder", "offset": 0, "tree": "yes",
+                "browse": {"directory": root}}),
+        ] {
+            reads.read(&read);
+            assert_eq!(answer(&mut rx).await["code"], "invalid", "{read}");
+        }
     }
 
     #[tokio::test]

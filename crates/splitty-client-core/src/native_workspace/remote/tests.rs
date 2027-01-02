@@ -1792,7 +1792,7 @@ async fn opened_folder(
     folder: &std::path::Path,
 ) -> String {
     let open = CommandKind::OpenFile {
-        new_tab: true,
+        tab: FileTab::Beside,
         screen: ids.screen_id.clone(),
         pane: ids.pane_id.clone(),
         path: folder.to_str().unwrap().into(),
@@ -1846,6 +1846,85 @@ async fn a_file_saved_on_a_remote_screen_reaches_its_host() {
         std::fs::read_to_string(&file).is_ok_and(|text| text == "text")
     })
     .await;
+
+    remotes.hosts[0].setup = Some(Box::pin(async { Err(io::Error::other("test ended")) }));
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// viewer-panes, Arranging The Entries Of A Folder: a new folder from an
+/// explorer reaches the host's service. It needs an operation of its own, so
+/// the local service on the way must know that too.
+#[cfg(not(target_os = "windows"))]
+#[tokio::test]
+async fn an_explorer_arranges_the_files_of_its_host() {
+    use crate::document::{FolderAnswer, FolderAsk, FolderRequest};
+    use splitty_core::protocol::{capability, entries::Action};
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let folder = tempfile::tempdir().unwrap();
+    let directory = folder.path().to_str().unwrap().to_owned();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let ids = client.create_screen("Host screen").unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let (mut remotes, id, token) =
+        opened_host_screen(&service, &mut window, client, &ids.screen_id).await;
+    let pane = opened_folder(&mut remotes, &mut window, token, &ids, folder.path()).await;
+    let create = |reply| {
+        CommandKind::AskFolder(Box::new(FolderRequest {
+            pane: pane.clone(),
+            ask: FolderAsk::Arrange(Action::CreateFolder {
+                directory: directory.clone(),
+                name: "docs".into(),
+                existing: false,
+            }),
+            reply,
+        }))
+    };
+    let (reply, mut answers) = mpsc::channel(1);
+    let refused = remotes
+        .command(&mut window, Command::new(token, create(reply)))
+        .unwrap();
+    assert!(
+        matches!(&refused.updates[..], [.., Update::ServerOutdated(reason)]
+        if reason.contains("local Splitty service"))
+    );
+    assert!(answers.recv().await.is_none(), "nobody answers it any more");
+    assert!(!window.offers(id, capability::VIEWER_FILES));
+    assert!(window.offers(id, capability::VIEWER_TREES));
+
+    let local_id = window.local_source().source_token().source_id();
+    let announced = vec![capability::VIEWER_FILES.to_owned()];
+    window
+        .source_mut(local_id)
+        .unwrap()
+        .set_capabilities(announced);
+    assert!(window.offers(id, capability::VIEWER_FILES));
+    let (reply, mut answers) = mpsc::channel(1);
+    remotes
+        .command(&mut window, Command::new(token, create(reply)))
+        .unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(answer) = answers.try_recv() {
+                return answer;
+            }
+            let source = remotes.hosts[0].source.as_mut().unwrap();
+            let event = source.client.next_event().await.unwrap().unwrap();
+            source.event(&mut window, Box::new(event)).unwrap();
+        }
+    });
+    let Ok(Ok(FolderAnswer::Arranged(outcome))) = answered.await else {
+        panic!("the host has not answered");
+    };
+    assert_eq!(outcome.done[0].to, format!("{directory}/docs"));
+    assert!(folder.path().join("docs").is_dir());
 
     remotes.hosts[0].setup = Some(Box::pin(async { Err(io::Error::other("test ended")) }));
     remotes.finish(&mut window).await.unwrap();

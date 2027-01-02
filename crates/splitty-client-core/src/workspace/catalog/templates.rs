@@ -197,6 +197,16 @@ impl SourceWorkspace {
     pub(crate) fn set_writes_supported(&mut self, value: bool) {
         self.writes_supported = value;
     }
+
+    /// Whether the service has announced a capability. What a host can do is
+    /// asked of the window (`WindowWorkspace::offers`).
+    pub(crate) fn has_announced(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|name| name == capability)
+    }
+
+    pub(crate) fn set_capabilities(&mut self, capabilities: Vec<String>) {
+        self.capabilities = capabilities;
+    }
     pub(crate) fn set_ranges_supported(&mut self, value: bool) {
         self.ranges_supported = value;
     }

@@ -4,6 +4,7 @@ mod editor_uri;
 mod editors;
 mod ended;
 mod files;
+mod folder_requests;
 mod host_catalog;
 mod outbox;
 mod presence;
@@ -276,6 +277,9 @@ pub enum CommandKind {
     },
     /// Write what the user has saved. The answer is a `ViewerWritten`.
     WriteViewer(crate::document::ViewerWrite),
+    /// Ask about the entries of a folder pane. The answer goes to the channel
+    /// of the request.
+    AskFolder(Box<crate::document::FolderRequest>),
     /// Ask the pane's server for the anchors of its annotations.
     AnchorViewer {
         pane: String,
@@ -758,6 +762,7 @@ fn outdated_command(
         | CommandKind::Focus { .. }
         | CommandKind::ReadViewer { .. }
         | CommandKind::ReadChanges { .. }
+        | CommandKind::AskFolder(_)
         | CommandKind::AnchorViewer { .. } => None,
         _ => Some(rejected_command(source, command, reason)),
     }
@@ -3762,6 +3767,8 @@ mod zoom_tests;
 
 #[cfg(all(test, not(target_os = "windows")))]
 mod files_tests;
+#[cfg(all(test, unix))]
+mod folder_tests;
 
 #[cfg(all(test, not(target_os = "windows")))]
 mod transfer_tests;

@@ -107,6 +107,8 @@ pub struct SourceWorkspace {
     ranges_supported: bool,
     changes_supported: bool,
     writes_supported: bool,
+    /// What the service has announced.
+    capabilities: Vec<String>,
     html_assets_supported: bool,
     html_files_supported: bool,
     diffs_supported: bool,
@@ -536,6 +538,7 @@ impl SourceWorkspace {
             ranges_supported: false,
             changes_supported: false,
             writes_supported: false,
+            capabilities: Vec::new(),
             html_assets_supported: false,
             html_files_supported: false,
             diffs_supported: false,

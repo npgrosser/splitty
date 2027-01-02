@@ -8,6 +8,8 @@
 //! never selects a directory. An explicit destination stages privately in that
 //! directory and publishes by hard link without replacement. A failed, cancelled
 //! or abandoned upload is removed.
+//!
+//! An upload into a folder that the user looks at keeps its name ([`Exact`]).
 
 use std::fs;
 use std::io::{self, Write};
@@ -16,8 +18,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 
+use super::folders::{child, file_version};
 use super::paste::{self, PasteError, MAX_AGE, MAX_KEPT, NAME_ATTEMPTS};
+use super::rename::{numbered, rename_new};
 
 /// The most bytes of a file one `upload` message carries, decoded.
 pub const MAX_CHUNK_BYTES: usize = 1024 * 1024;
@@ -40,6 +45,42 @@ const MAX_NAME_BYTES: usize = 120;
 
 /// The longest extension [`sanitize_name`] keeps when it shortens a name.
 const MAX_EXTENSION_BYTES: usize = 16;
+
+/// How far [`Exact::number`] counts.
+const MAX_NUMBER: u32 = 1000;
+
+/// An upload into a chosen folder under the very name that it has
+/// (`upload-exact-v1`). Where something has the name the upload fails, unless
+/// one of the two ways around it is chosen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Exact {
+    /// The permissions that the file has where it comes from. The mask of the
+    /// user for new files takes from them as from any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    /// Take the first free name of the form `name (2).txt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub number: bool,
+    /// Take the place of the regular file that has this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+impl Exact {
+    /// Whether `value` is one: checked before it is decoded, which would
+    /// repeat what a peer has sent in an error.
+    pub fn is_valid(value: &serde_json::Value) -> bool {
+        value.as_object().is_some_and(|fields| {
+            fields.iter().all(|(name, value)| match name.as_str() {
+                "mode" => value.as_u64().is_some_and(|mode| mode <= 0o777),
+                "number" => value.is_boolean(),
+                "replaces" => value.as_str().is_some_and(|version| version.len() <= 128),
+                _ => false,
+            })
+        })
+    }
+}
 
 /// Why an upload failed. The message goes to the client.
 #[derive(Debug, thiserror::Error)]
@@ -66,10 +107,40 @@ pub enum UploadError {
     InvalidDirectory,
     #[error("a file named {0} already exists in the destination; rename it before uploading")]
     DestinationExists(String),
+    #[error("the file in the destination has changed")]
+    DestinationChanged,
+    #[error("the destination cannot hold a file of this name")]
+    InvalidName,
     #[error("{0}")]
     Directory(#[from] PasteError),
     #[error("could not store the file: {0}")]
     Io(#[from] io::Error),
+}
+
+impl UploadError {
+    /// What a client tells apart, with the codes of `viewer.failed`.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::DestinationExists(_) => Some("exists"),
+            Self::DestinationChanged => Some("changed"),
+            Self::InvalidName => Some("invalid"),
+            Self::InvalidDirectory => Some("not_found"),
+            Self::TooLarge => Some("too_large"),
+            Self::TooMany => Some("busy"),
+            Self::Io(error) => match error.kind() {
+                io::ErrorKind::NotFound => Some("not_found"),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                    Some("read_only")
+                }
+                io::ErrorKind::StorageFull
+                | io::ErrorKind::QuotaExceeded
+                | io::ErrorKind::FileTooLarge => Some("no_space"),
+                io::ErrorKind::InvalidFilename => Some("invalid"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// Decode one chunk's base64 text.
@@ -137,6 +208,7 @@ pub struct Upload {
     size: u64,
     received: u64,
     destination: Option<PathBuf>,
+    exact: Option<Exact>,
 }
 
 impl Upload {
@@ -172,21 +244,60 @@ impl Upload {
         Self::create(&directory, name, size, Some(destination))
     }
 
+    /// As [`begin_in_directory`](Self::begin_in_directory), with the name as it
+    /// is. The file waits in a folder that is hidden and its owner's alone.
+    pub fn begin_exact(
+        directory: &Path,
+        name: &str,
+        size: u64,
+        exact: Exact,
+    ) -> Result<Self, UploadError> {
+        if size > MAX_FILE_BYTES {
+            return Err(UploadError::TooLarge);
+        }
+        if !directory.is_absolute() || !directory.is_dir() {
+            return Err(UploadError::InvalidDirectory);
+        }
+        let directory = directory.canonicalize()?;
+        let shown = directory.to_str().ok_or(UploadError::InvalidDirectory)?;
+        let destination = PathBuf::from(child(shown, name).ok_or(UploadError::InvalidName)?);
+        if !exact.number {
+            find_room(&destination, exact.replaces.as_deref())?;
+        }
+        let dir = make_dir(|| directory.join(unfinished_name()))?;
+        // As any new file, for the mask of the user to take from.
+        let mode = exact.mode.unwrap_or(0o666) & 0o777;
+        let mut upload = Self::open(dir, "file", mode, size, Some(destination))?;
+        upload.exact = Some(exact);
+        Ok(upload)
+    }
+
     fn create(
         store: &Path,
         name: &str,
         size: u64,
         destination: Option<PathBuf>,
     ) -> Result<Self, UploadError> {
-        let dir = create_dir(store)?;
-        let path = dir.join(sanitize_name(name));
+        let dir = make_dir(|| store.join(dir_name(SystemTime::now())))?;
+        Self::open(dir, &sanitize_name(name), 0o600, size, destination)
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn open(
+        dir: PathBuf,
+        name: &str,
+        mode: u32,
+        size: u64,
+        destination: Option<PathBuf>,
+    ) -> Result<Self, UploadError> {
+        let path = dir.join(name);
         let mut options = fs::OpenOptions::new();
         // `create_new` never follows a link; the directory is new anyway.
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(mode);
         }
         let file = match options.open(&path) {
             Ok(file) => file,
@@ -202,6 +313,7 @@ impl Upload {
             size,
             received: 0,
             destination,
+            exact: None,
         })
     }
 
@@ -233,6 +345,9 @@ impl Upload {
     /// Close the file and keep it; returns its absolute path.
     pub fn finish(mut self) -> Result<PathBuf, UploadError> {
         self.file = None;
+        if let Some((exact, destination)) = self.exact.take().zip(self.destination.clone()) {
+            return publish(&self.path, destination, &exact);
+        }
         if let Some(destination) = self.destination.take() {
             // Same filesystem, atomic publication, and never replaces an entry.
             fs::hard_link(&self.path, &destination).map_err(|error| {
@@ -266,9 +381,73 @@ impl Drop for Upload {
     }
 }
 
-/// A new directory for one upload in `store`, mode 0700; a name that is
-/// taken is never reused.
-fn create_dir(store: &Path) -> io::Result<PathBuf> {
+/// Whether a file of this upload may have the name `destination`: nothing has
+/// it, or the version that it is to replace.
+fn find_room(
+    destination: &Path,
+    replaces: Option<&str>,
+) -> Result<Option<fs::Metadata>, UploadError> {
+    let there = match destination.symlink_metadata() {
+        Ok(there) => there,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    match replaces {
+        Some(version) if there.is_file() && file_version(&there) == version => Ok(Some(there)),
+        Some(_) if there.is_file() => Err(UploadError::DestinationChanged),
+        _ => Err(exists(destination)),
+    }
+}
+
+fn exists(destination: &Path) -> UploadError {
+    let name = destination.file_name().unwrap_or_default();
+    UploadError::DestinationExists(name.to_string_lossy().into_owned())
+}
+
+/// Give the finished file its name; returns its path.
+fn publish(path: &Path, destination: PathBuf, exact: &Exact) -> Result<PathBuf, UploadError> {
+    if let Some(before) = find_room(&destination, exact.replaces.as_deref()).or_else(|error| {
+        if exact.number {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    })? {
+        fs::set_permissions(path, before.permissions())?;
+        fs::rename(path, &destination)?;
+        return Ok(destination);
+    }
+    let name = destination.file_name().and_then(|name| name.to_str());
+    let name = name.ok_or(UploadError::InvalidName)?;
+    for number in 1..=MAX_NUMBER {
+        let to = match number {
+            1 => destination.clone(),
+            _ => destination.with_file_name(numbered(name, number, false)),
+        };
+        match rename_new(path, &to) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && exact.number => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => break,
+            result => return Ok(result.map(|()| to)?),
+        }
+    }
+    Err(exists(&destination))
+}
+
+/// The end of a hidden folder's name that holds an upload in its destination.
+const UNFINISHED: &str = ".splitty-upload";
+
+fn unfinished_name() -> String {
+    format!(".{:016x}{UNFINISHED}", rand::random::<u64>())
+}
+
+/// Whether a listing leaves out this name: an upload that is not finished.
+pub fn is_unfinished(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(UNFINISHED)
+}
+
+/// A new directory for one upload under a name from `path`, mode 0700; a name
+/// that is taken is never reused.
+fn make_dir(path: impl Fn() -> PathBuf) -> io::Result<PathBuf> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -277,7 +456,7 @@ fn create_dir(store: &Path) -> io::Result<PathBuf> {
     }
     let mut attempt = 1;
     loop {
-        let dir = store.join(dir_name(SystemTime::now()));
+        let dir = path();
         match builder.create(&dir) {
             Err(error)
                 if error.kind() == io::ErrorKind::AlreadyExists && attempt < NAME_ATTEMPTS =>
@@ -461,6 +640,86 @@ mod tests {
                 Err(UploadError::DestinationExists(_))
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exact_upload_keeps_its_name_and_takes_no_others_place() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().canonicalize().unwrap();
+        let at = |name: &str| folder.join(name);
+        let mode = |name: &str| fs::metadata(at(name)).unwrap().permissions().mode() & 0o777;
+        let upload = |name: &str, text: &str, exact: Exact| {
+            let mut upload = Upload::begin_exact(&folder, name, text.len() as u64, exact)?;
+            upload.append(0, text.as_bytes())?;
+            upload.finish()
+        };
+        let code = |result: Result<PathBuf, UploadError>| result.unwrap_err().code();
+
+        for name in [".env", "My Report (final).pdf", "ü"] {
+            assert_eq!(upload(name, "new", Exact::default()).unwrap(), at(name));
+            assert_eq!(fs::read_to_string(at(name)).unwrap(), "new");
+        }
+        // As any new file here, and never more than where it comes from.
+        fs::write(at("plain"), "").unwrap();
+        assert_eq!(mode(".env"), mode("plain"));
+        for private in [0o600, 0o700] {
+            let exact = Exact {
+                mode: Some(private),
+                ..Default::default()
+            };
+            let name = format!("{private:o}");
+            upload(&name, "", exact).unwrap();
+            assert_eq!(mode(&name), private);
+        }
+
+        assert_eq!(code(upload(".env", "x", Exact::default())), Some("exists"));
+        let number = Exact {
+            number: true,
+            ..Default::default()
+        };
+        fs::write(at("a.txt"), "first").unwrap();
+        fs::write(at("a (2).txt"), "second").unwrap();
+        assert_eq!(
+            upload("a.txt", "3", number.clone()).unwrap(),
+            at("a (3).txt")
+        );
+
+        // It replaces the version that the user has seen, and no other.
+        let replaces = |version: &str| Exact {
+            replaces: Some(version.into()),
+            ..Default::default()
+        };
+        fs::set_permissions(at("a.txt"), fs::Permissions::from_mode(0o751)).unwrap();
+        let seen = file_version(&fs::metadata(at("a.txt")).unwrap());
+        assert_eq!(
+            upload("a.txt", "newer", replaces(&seen)).unwrap(),
+            at("a.txt")
+        );
+        assert_eq!(fs::read_to_string(at("a.txt")).unwrap(), "newer");
+        assert_eq!(mode("a.txt"), 0o751);
+        assert_eq!(code(upload("a.txt", "x", replaces(&seen))), Some("changed"));
+        let now = file_version(&fs::metadata(at("a.txt")).unwrap());
+        let mut late = Upload::begin_exact(&folder, "a.txt", 1, replaces(&now)).unwrap();
+        late.append(0, b"x").unwrap();
+        fs::write(at("a.txt"), "by an agent").unwrap();
+        assert_eq!(code(late.finish()), Some("changed"));
+        assert_eq!(fs::read_to_string(at("a.txt")).unwrap(), "by an agent");
+
+        fs::create_dir(at("folder")).unwrap();
+        symlink("a.txt", at("link")).unwrap();
+        for taken in ["folder", "link"] {
+            assert_eq!(code(upload(taken, "x", replaces(&now))), Some("exists"));
+        }
+        for name in ["", "..", "a/b", "a\nb"] {
+            assert_eq!(code(upload(name, "x", Exact::default())), Some("invalid"));
+        }
+        let missing = Upload::begin_exact(&at("gone"), "a", 0, Exact::default());
+        assert_eq!(missing.unwrap_err().code(), Some("not_found"));
+        let left = fs::read_dir(&folder).unwrap().flatten();
+        let left = left.filter(|it| it.file_name().to_string_lossy().ends_with("-upload"));
+        assert_eq!(left.count(), 0);
     }
 
     /// terminal-sessions, Chunked File Uploads, Name with spaces and a path,

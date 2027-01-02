@@ -585,7 +585,7 @@ impl Connection {
             }
             Err(error) => {
                 warn!(request_id = %id, %error, "an upload failed");
-                ServerEvent::upload_failed(&id, error.to_string())
+                ServerEvent::upload_failed(&id, error.to_string(), error.code())
             }
         };
         let _ = self.sender.send(&event);
@@ -623,6 +623,7 @@ impl Connection {
                     return Err(UploadError::TooLarge);
                 }
                 let store = self.dispatcher.paste_dir.clone();
+                let exact = req.exact.clone();
                 let metadata = context
                     .budget
                     .charge(req.name.len().saturating_add(req.dir.len()), false, || {
@@ -638,10 +639,13 @@ impl Connection {
                     // in the cancellable caller.
                     let metadata = metadata;
                     let (name, dir) = &metadata.value;
-                    if dir.is_empty() {
-                        Upload::begin(&store.ok_or(UploadError::NoDirectory)?, name, size)
-                    } else {
-                        Upload::begin_in_directory(std::path::Path::new(dir), name, size)
+                    let folder = std::path::Path::new(dir);
+                    match exact {
+                        Some(exact) => Upload::begin_exact(folder, name, size, exact),
+                        None if dir.is_empty() => {
+                            Upload::begin(&store.ok_or(UploadError::NoDirectory)?, name, size)
+                        }
+                        None => Upload::begin_in_directory(folder, name, size),
                     }
                 })
                 .await

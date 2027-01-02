@@ -337,6 +337,23 @@ impl WindowWorkspace {
             source.cancel_remote_creation_follow();
         }
     }
+    /// Whether the machine of a source can do what `capability` names. An
+    /// operation of its own reaches a host only where the local service, which
+    /// passes it on, knows it as well.
+    pub fn offers(&self, id: SourceId, capability: &str) -> bool {
+        self.source(id).is_some_and(|source| {
+            source.has_announced(capability) && self.passes_on(id, capability)
+        })
+    }
+
+    /// Whether what `capability` brings gets through to the machine of a source.
+    pub(crate) fn passes_on(&self, id: SourceId, capability: &str) -> bool {
+        let local = self.local_source();
+        id == local.source_token().source_id()
+            || !splitty_core::protocol::capability::OPERATIONS.contains(&capability)
+            || local.has_announced(capability)
+    }
+
     pub fn source(&self, id: SourceId) -> Option<&SourceWorkspace> {
         if id == self.local.source_id() {
             Some(&self.local)

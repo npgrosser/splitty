@@ -2,6 +2,7 @@
 use super::{chunk, read_file, Answer, Browse, Code, ConnectionBudget, Position};
 use sha2::{Digest, Sha256};
 use splitty_core::protocol::folders::{child, Entry, Kind, Listing, MAX_ENTRIES, MAX_NAMES};
+use splitty_core::protocol::upload::is_unfinished;
 use std::fs;
 
 pub(super) fn read(
@@ -57,6 +58,9 @@ fn list(path: &str) -> Result<Listing, Code> {
             list.incomplete = true;
             continue;
         };
+        if is_unfinished(&name) {
+            continue;
+        }
         if name.len() > remaining || child(path, &name).is_none() {
             list.incomplete = true;
             continue;

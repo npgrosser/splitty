@@ -96,6 +96,13 @@ pub const VIEWER_RANGES: &str = "viewer-ranges-v1";
 pub const VIEWER_CHANGES: &str = "viewer-changes-v1";
 /// Save the file that a viewer pane shows, or a new one in its folder.
 pub const VIEWER_WRITE: &str = "viewer-write-v1";
+/// Move, rename and create entries of a folder pane (`protocol::entries`).
+pub const VIEWER_FILES: &str = "viewer-files-v1";
+/// All that is below a folder in one answer (`protocol::tree`).
+pub const VIEWER_TREES: &str = "viewer-trees-v1";
+/// Uploads that keep their names, and what to do where one is taken
+/// (`protocol::upload`).
+pub const UPLOAD_EXACT: &str = "upload-exact-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -122,7 +129,12 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 23] = [
+/// Each of these brings an operation of its own. A service on the way to a host
+/// ends the connection when it meets one that it does not know, so they hold
+/// for the host only where that service offers them too.
+pub const OPERATIONS: &[&str] = &[VIEWER_FILES];
+
+const SESSION: [&str; 26] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -143,6 +155,9 @@ const SESSION: [&str; 23] = [
     VIEWER_RANGES,
     VIEWER_CHANGES,
     VIEWER_WRITE,
+    VIEWER_FILES,
+    VIEWER_TREES,
+    UPLOAD_EXACT,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

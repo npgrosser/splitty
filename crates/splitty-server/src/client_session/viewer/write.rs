@@ -338,7 +338,7 @@ fn create(path: &Path, text: &[u8]) -> Result<String, Code> {
     Ok(file_version(&written))
 }
 
-fn code_of(error: &io::Error) -> Code {
+pub(super) fn code_of(error: &io::Error) -> Code {
     match error.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => Code::NotFound,
         ErrorKind::AlreadyExists => Code::Exists,
@@ -347,6 +347,7 @@ fn code_of(error: &io::Error) -> Code {
             Code::NoSpace
         }
         ErrorKind::InvalidFilename => Code::Invalid,
+        ErrorKind::CrossesDevices => Code::OtherDisk,
         _ => Code::Unreadable,
     }
 }

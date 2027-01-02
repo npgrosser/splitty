@@ -19,6 +19,7 @@ pub mod pages;
 pub mod settings;
 pub mod shell_profiles;
 pub mod templates;
+pub mod transfers;
 pub mod workspace;
 pub mod zoom;
 

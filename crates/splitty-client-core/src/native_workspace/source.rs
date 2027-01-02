@@ -89,6 +89,7 @@ pub(super) struct SourceRuntime {
     select_created: Option<(WindowId, String)>,
     files: files::FileTransfers,
     viewers: viewers::Viewers,
+    folder_requests: folder_requests::FolderRequests,
     editors: editors::EditorRequests,
     /// Template extractions under way: the request's wire ID with the
     /// connection that keeps templates and the window's request.
@@ -131,6 +132,7 @@ impl SourceRuntime {
             select_created: None,
             files: files::FileTransfers::default(),
             viewers: viewers::Viewers::default(),
+            folder_requests: folder_requests::FolderRequests::default(),
             editors: editors::EditorRequests::default(),
             extractions: HashMap::new(),
             assessments: HashMap::new(),
@@ -322,7 +324,14 @@ impl SourceRuntime {
         let remote = window
             .source(self.id())
             .is_some_and(|model| model.kind() == SourceKind::Remote);
-        if let Some(updates) = capability_gate::refusal(&command, &self.capabilities, remote) {
+        // Nor one that ends the connection of a host at the local service.
+        let is_stopped = capability_gate::required_capability(&command.kind)
+            .is_some_and(|needed| !window.passes_on(self.id(), needed));
+        let offered: &[String] = match is_stopped {
+            true => &[],
+            false => &self.capabilities,
+        };
+        if let Some(updates) = capability_gate::refusal(&command, offered, remote && !is_stopped) {
             out.updates = updates;
             return Ok(out);
         }
@@ -523,6 +532,14 @@ impl SourceRuntime {
                         id: write.id,
                         result: Err(crate::document::WriteFailed::not_sent(error.to_string())),
                     }));
+                }
+                return Ok(out);
+            }
+            CommandKind::AskFolder(request) => {
+                if self.viewer_known(window, &request.pane) {
+                    self.folder_requests.send(&self.client, request);
+                } else {
+                    let _ = request.reply.try_send(Err("unknown_pane".into()));
                 }
                 return Ok(out);
             }
@@ -1456,6 +1473,7 @@ impl SourceRuntime {
             | CommandKind::ReadViewer { .. }
             | CommandKind::ReadChanges { .. }
             | CommandKind::WriteViewer(_)
+            | CommandKind::AskFolder(_)
             | CommandKind::AnchorViewer { .. }
             | CommandKind::ReviewViewer { .. }
             | CommandKind::TakeOverSize { .. }
@@ -1504,6 +1522,7 @@ impl SourceRuntime {
         let mut terminated = None;
         self.viewers
             .event(&self.client, source, &event, &mut out.updates);
+        self.folder_requests.event(&self.client, &event);
         if let Some(model) = &mut model {
             model.note_marks();
             for update in &out.updates {
@@ -1530,6 +1549,7 @@ impl SourceRuntime {
                         .take(256)
                         .map(str::to_owned)
                         .collect();
+                    workspace.set_capabilities(self.capabilities.clone());
                     let offered = |name: &str| capability::offered(json, name);
                     workspace.set_templates_supported(offered(capability::SERVER_TEMPLATES));
                     workspace.set_viewers_supported(offered(capability::VIEWER));

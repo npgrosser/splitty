@@ -4,10 +4,12 @@
 //! overhead on the hot path) and JSON deserialization for incoming client messages.
 //! Server→client events use `ServerEvent` with serde serialization directly.
 
+use splitty_core::protocol::upload::Exact;
 // Re-export core protocol types used by the other session modules.
 pub use splitty_core::protocol::{
     Request, MSG_MUX_OP, MSG_MUX_RESYNC, MSG_MUX_WORKSPACE_RESYNC, MSG_VIEWER_ANCHOR,
-    MSG_VIEWER_READ, MSG_VIEWER_REVIEW, MSG_VIEWER_REVIEW_ANSWER, MSG_VIEWER_WRITE,
+    MSG_VIEWER_FILES, MSG_VIEWER_READ, MSG_VIEWER_REVIEW, MSG_VIEWER_REVIEW_ANSWER,
+    MSG_VIEWER_WRITE,
 };
 
 /// Encode a binary frame for terminal output.
@@ -63,6 +65,8 @@ pub struct JsonRequest {
     #[serde(default)]
     pub offset: u64,
     #[serde(default)]
+    pub exact: Option<Exact>,
+    #[serde(default)]
     pub takeover: bool,
     #[serde(default)]
     pub redraw: bool,
@@ -84,6 +88,7 @@ impl JsonRequest {
                     .is_some_and(|number| u16::try_from(number).is_ok()),
                 "size" => value.is_null() || value.as_u64().is_some(),
                 "offset" => value.as_u64().is_some(),
+                "exact" => Exact::is_valid(value),
                 "takeover" | "redraw" | "terminalState" => value.is_boolean(),
                 _ => true,
             };
@@ -113,6 +118,7 @@ pub fn decode_request(jr: JsonRequest) -> Request {
         name: jr.name,
         size: jr.size,
         offset: jr.offset,
+        exact: jr.exact,
         takeover: jr.takeover,
         redraw: jr.redraw,
         terminal_state: jr.terminal_state,
@@ -231,6 +237,24 @@ mod tests {
         assert_eq!(first.size, Some(3_000_000_000));
         assert_eq!(first.offset, 0);
         assert_eq!(first.data, b"AAE=");
+        assert_eq!(first.exact, None);
+        let exact = |exact: serde_json::Value| {
+            let message = serde_json::json!({"type":"upload","requestId":"u1","exact":exact});
+            JsonRequest::from_value(message).map(|request| decode_request(request).exact)
+        };
+        let kept = exact(serde_json::json!({"mode":384,"replaces":"f-1-2-3"})).unwrap();
+        let kept = kept.unwrap();
+        assert_eq!((kept.mode, kept.number), (Some(0o600), false));
+        assert_eq!(kept.replaces.as_deref(), Some("f-1-2-3"));
+        for malformed in [
+            serde_json::json!(true),
+            serde_json::json!({"mode": 0o4755}),
+            serde_json::json!({"number": "yes"}),
+            serde_json::json!({"replaces": "x".repeat(129)}),
+            serde_json::json!({"path": "/etc"}),
+        ] {
+            assert_eq!(exact(malformed), Err("invalid session field type"));
+        }
         let next = decode(r#"{"type":"upload","requestId":"u1","offset":1048576,"data":""}"#);
         assert_eq!(next.offset, 1_048_576);
         assert_eq!(next.size, None);

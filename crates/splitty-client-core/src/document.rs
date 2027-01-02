@@ -1,7 +1,9 @@
 //! Versioned document assembly on the exact connection that owns the pane.
+mod requests;
 mod write;
 use crate::connection::{identifier, invalid, Client, Event};
 use base64::Engine as _;
+pub use requests::{Answered, FolderAnswer, FolderAsk, FolderRequest, UploadHead, UploadPart};
 use serde_json::{json, Value};
 pub use splitty_core::protocol::changes;
 pub use splitty_core::protocol::folders::{self, Browse};
@@ -128,6 +130,8 @@ impl ChangesRead {
 /// One pending read. A new connection needs a new read, even for the same pane.
 pub struct DocumentRead {
     pub(crate) changes: Option<ChangesRead>,
+    /// All that is below the folder of `browse`.
+    is_tree: bool,
     pub(crate) browse: Option<FolderRead>,
     pub(crate) html_assets: Option<HtmlAssets>,
     pub(crate) media: Option<MediaPosition>,
@@ -218,6 +222,7 @@ impl Client {
             .map_err(io::Error::other)?;
         let read = DocumentRead {
             changes: None,
+            is_tree: false,
             browse,
             html_assets,
             media,
@@ -229,6 +234,42 @@ impl Client {
             size: 0,
             finished: false,
             if_version: if_version.map(str::to_owned),
+            _lease: lease,
+        };
+        read.send(self)?;
+        Ok(read)
+    }
+
+    /// Read all that is below a folder.
+    pub(crate) fn read_tree(&self, pane_id: &str, directory: &str) -> io::Result<DocumentRead> {
+        identifier(pane_id)?;
+        let target = Browse {
+            directory: directory.into(),
+            name: None,
+        };
+        if target.path().is_none() {
+            return Err(invalid("invalid folder request"));
+        }
+        let lease = self
+            .sender()
+            .context()
+            .budget
+            .reserve(5120, false)
+            .map_err(io::Error::other)?;
+        let read = DocumentRead {
+            changes: None,
+            is_tree: true,
+            browse: Some(FolderRead::new(target)),
+            html_assets: None,
+            media: None,
+            connection_id: self.connection_id(),
+            request_id: Uuid::new_v4().to_string(),
+            pane_id: pane_id.into(),
+            picture: 0,
+            document: None,
+            size: 0,
+            finished: false,
+            if_version: None,
             _lease: lease,
         };
         read.send(self)?;
@@ -258,6 +299,7 @@ impl Client {
             .map_err(io::Error::other)?;
         let read = DocumentRead {
             changes: Some(changes),
+            is_tree: false,
             browse: None,
             html_assets: None,
             media: None,
@@ -277,6 +319,10 @@ impl Client {
 }
 
 impl DocumentRead {
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     /// Whether `event` answers this read on its connection.
     pub fn answers(&self, event: &Event) -> bool {
         event.connection_id == self.connection_id
@@ -419,6 +465,9 @@ impl DocumentRead {
             if let Some(target) = target {
                 message["browse"] = json!(target);
             }
+            if self.is_tree {
+                message["tree"] = json!(true);
+            }
             if let Some(read) = &self.changes {
                 message["changes"] = json!(changes::Request {
                     document_version: read.document.clone(),
@@ -485,7 +534,9 @@ impl DocumentRead {
             return Err(invalid("invalid changes response"));
         }
         if let Some(read) = &self.browse {
-            let valid = if read.target.name.is_some() {
+            let valid = if self.is_tree {
+                version.starts_with("w-")
+            } else if read.target.name.is_some() {
                 version.starts_with("f-")
             } else {
                 version.starts_with("l-") && size <= MAX_CHUNK_BYTES && eof
@@ -564,6 +615,7 @@ mod tests {
     fn read(budget: &ConnectionBudget) -> DocumentRead {
         DocumentRead {
             changes: None,
+            is_tree: false,
             browse: None,
             html_assets: None,
             media: None,

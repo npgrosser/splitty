@@ -807,6 +807,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::ReadViewer { .. }
                 | CommandKind::ReadChanges { .. }
                 | CommandKind::WriteViewer(_)
+                | CommandKind::AskFolder(_)
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }

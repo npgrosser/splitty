@@ -12,6 +12,7 @@
 //! generically, a tab drop without `tab-placement-v1` is not offered) stay
 //! where they are.
 use super::{rejected_command, Command, CommandKind, Update};
+use crate::document::FolderAsk;
 use splitty_core::protocol::capability;
 
 /// The `mux.welcome` capability `kind` needs, if any.
@@ -32,6 +33,12 @@ pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
         }),
         CommandKind::ReadChanges { .. } => Some(capability::VIEWER_CHANGES),
         CommandKind::WriteViewer(_) => Some(capability::VIEWER_WRITE),
+        CommandKind::AskFolder(request) => match request.ask {
+            FolderAsk::Tree(_) => Some(capability::VIEWER_TREES),
+            FolderAsk::Arrange(_) => Some(capability::VIEWER_FILES),
+            FolderAsk::Upload(_) => Some(capability::UPLOAD_EXACT),
+            FolderAsk::CancelUpload(_) => Some(capability::UPLOAD_CONTROL),
+        },
         CommandKind::OpenDiff { .. } => Some(capability::VIEWER_DIFFS),
         CommandKind::ManagePortCatalog { .. } => Some(capability::PORT_CATALOG),
         CommandKind::MoveGroup { .. } => Some(capability::LAYOUT_ARRANGE),
