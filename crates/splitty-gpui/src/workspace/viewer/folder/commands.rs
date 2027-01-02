@@ -1,10 +1,11 @@
 //! The commands for files: what the palette, a key of the user or the assistant
 //! has an explorer do. Each does what the control of the explorer does, and
 //! says why where that is not offered.
-use super::menu::Choice;
-use super::moves::Told;
+use super::menu::{Choice, Subject};
+use super::moves::Ended;
 use super::*;
 use crate::workspace::KeyCommand;
+use splitty_client_core::assistant::exact;
 use splitty_client_core::capability;
 use splitty_client_core::document::entries::Action as Arrange;
 use splitty_client_core::transfers::Wanted;
@@ -12,6 +13,7 @@ use splitty_client_core::transfers::Wanted;
 const NO_EXPLORER: &str = "Open a file explorer first";
 const SEVERAL: &str = "Click into one of the file explorers first";
 const AWAY: &str = "This folder cannot be reached now";
+const UNSEEN: &str = "The file explorer is not in view any more";
 const OLDER: &str = "The Splitty on that computer is too old for this";
 const ONLY_CHANGED: &str = "Only changed files are listed. Show all files first";
 const NO_CHANGES: &str = "Git knows nothing about this folder";
@@ -89,17 +91,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let about = self.subject_of(key, choice).ok_or(NO_EXPLORER)?;
-        if choice.is_about_entries() && about.1.is_empty() {
-            return Err(NONE_CHOSEN);
-        }
-        if !self.offers_in_menu(key, choice) {
-            return Err(self.why_not(key, choice));
-        }
+        let about = self.allowed(key, choice)?;
         // Asked the same again, its field would go away.
         self.explorers.naming = None;
         self.choose_in_folder(key, choice, &about, window, cx);
         Ok(())
+    }
+
+    /// What this is about in an explorer, if its menu has a line for it.
+    fn allowed(&mut self, key: &PaneKey, choice: Choice) -> Result<Subject, &'static str> {
+        let about = self.subject_of(key, choice).ok_or(NO_EXPLORER)?;
+        if choice.is_about_entries() && about.1.is_empty() {
+            return Err(NONE_CHOSEN);
+        }
+        match self.offers_in_menu(key, choice) {
+            true => Ok(about),
+            false => Err(self.why_not(key, choice)),
+        }
     }
 
     /// The names of what is chosen in an explorer, as its list has them. What is
@@ -122,14 +130,16 @@ impl Workspace {
     pub(in crate::workspace) fn download_chosen(
         &mut self,
         key: &PaneKey,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        self.choose_by_command(key, Choice::Download, window, cx)
+        self.allowed(key, Choice::Download)?;
+        self.download_entries(key, cx);
+        Ok(())
     }
 
     /// Save these entries of one folder. The explorer goes there, and the user
-    /// sees them chosen in it. The answer comes as soon as it has begun.
+    /// sees them chosen in it. The answer comes as soon as it has begun. It does
+    /// not where the user has left the explorer until then.
     pub(in crate::workspace) fn download_named(
         &mut self,
         key: &PaneKey,
@@ -137,9 +147,9 @@ impl Workspace {
         names: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        let is_there = self.folder_owner(key).is_some();
+        let owner = self.folder_owner(key);
         let folder = self.viewers.get_mut(key).and_then(|it| it.folder.as_mut());
-        let Some(folder) = folder.filter(|_| is_there) else {
+        let Some((owner, folder)) = owner.zip(folder) else {
             return Task::ready(Err(AWAY.into()));
         };
         folder.only_changed = false;
@@ -150,6 +160,9 @@ impl Workspace {
         let (key, since) = (key.clone(), cx.background_executor().now());
         cx.spawn(async move |this, cx| loop {
             let listed = this.update(cx, |this, cx| {
+                if this.folder_owner(&key).as_ref() != Some(&owner) {
+                    return Some(Err(UNSEEN.into()));
+                }
                 let wanted = this.listed_there(&key, &directory, &names)?;
                 Some(wanted.map(|wanted| this.download(&key, wanted, 0, cx)))
             });
@@ -164,7 +177,7 @@ impl Workspace {
     }
 
     /// These entries of a folder that an explorer has gone to. None until it has
-    /// a new list.
+    /// a new list. The error is for whoever has named them.
     fn listed_there(
         &self,
         key: &PaneKey,
@@ -183,11 +196,10 @@ impl Workspace {
         let entries = &folder.listing.as_ref().filter(|_| !is_coming)?.entries;
         let wanted = |name: &String| {
             let entry = entries.iter().find(|entry| entry.name == *name);
-            let shown = hosts::display(name);
-            let entry =
-                entry.ok_or_else(|| format!("{shown} is not in the list of that folder"))?;
+            let entry = entry
+                .ok_or_else(|| format!("{} is not in the list of that folder", exact(name)))?;
             if entry.kind == ItemKind::Other {
-                return Err(format!("{shown}: {SPECIAL}"));
+                return Err(format!("{}: {SPECIAL}", exact(name)));
             }
             if !self.folder_offers(key).downloads_all(&[entry]) {
                 return Err(OLDER.into());
@@ -202,14 +214,14 @@ impl Workspace {
         Some(names.iter().map(wanted).collect())
     }
 
-    /// Move, rename or make something on the machine of an explorer.
+    /// Move, rename or make something on the machine of an explorer in view.
     pub(in crate::workspace) fn arrange_by_path(
         &mut self,
         key: &PaneKey,
         actions: Vec<Arrange>,
         cx: &mut Context<Self>,
-    ) -> Result<Task<Told>, &'static str> {
-        if self.folder_link(key, cx).is_none() {
+    ) -> Result<Task<Ended>, &'static str> {
+        if self.folder_owner(key).is_none() {
             return Err(AWAY);
         }
         if !self.can(key, capability::VIEWER_FILES) {

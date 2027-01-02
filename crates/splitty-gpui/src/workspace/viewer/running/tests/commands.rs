@@ -8,6 +8,7 @@ use super::files::{
 use super::*;
 use crate::workspace::command_tests::{attached_model, open_chat, Cli};
 use crate::workspace::KeyCommand;
+use futures::FutureExt as _;
 use gpui_kit::Modifiers;
 use serde_json::json;
 use splitty_client_core::capability;
@@ -15,6 +16,7 @@ use splitty_client_core::document::changes::Status;
 use splitty_client_core::document::entries::Action;
 use splitty_client_core::document::{FolderAsk, WritePlace};
 use splitty_client_core::native_workspace::{CheckoutQuestion, Choices, Worktree};
+use std::time::Duration;
 use KeyCommand::*;
 
 /// Carries out a command, and returns what the window says about it.
@@ -319,6 +321,78 @@ fn a_move_is_taken_back_after_its_notice_has_gone() {
     });
 }
 
+/// The assistant can be closed while it waits for the end of a move.
+#[test]
+fn a_move_comes_to_its_end_also_when_nobody_waits_for_it() {
+    with_explorer(&ALL, |v| {
+        let moves = Action::Move {
+            entries: vec!["/srv/a.md".into()],
+            directory: "/srv/src".into(),
+        };
+        let ends = v.window.update(|_, cx| {
+            v.view.update(cx, |view, cx| {
+                let explorer = view.viewers.keys().next().unwrap().clone();
+                view.arrange_by_path(&explorer, vec![moves], cx).unwrap()
+            })
+        });
+        let (_, request) = arranges(v);
+        drop(ends);
+        let moved = vec![step(Some("/srv/a.md"), "/srv/src/a.md")];
+        does(v, &request, Ok(outcome(moved, &[])));
+        assert_eq!(notices(v), ["Moved a.md to src|"]);
+        assert_eq!(runs(v, UndoMove), "");
+        let (action, _) = arranges(v);
+        let back = Action::Move {
+            entries: vec!["/srv/src/a.md".into()],
+            directory: "/srv".into(),
+        };
+        assert_eq!(action, back);
+    });
+}
+
+/// What waits for a list ends where the user leaves the explorer. To take a move
+/// back needs no explorer in view, as its notice does not.
+#[test]
+fn an_explorer_out_of_view_loads_nothing_and_still_takes_back() {
+    with_explorer(&ALL, |v| {
+        let at = drags(v, "folder-row-a.md", "folder-row-src");
+        drops(v, at);
+        let (_, request) = arranges(v);
+        let moved = vec![step(Some("/srv/a.md"), "/srv/src/a.md")];
+        does(v, &request, Ok(outcome(moved, &[])));
+
+        while v.sent.try_recv().is_ok() {}
+        let mut begins = v.view.update(v.window, |view, cx| {
+            let explorer = view.viewers.keys().next().unwrap().clone();
+            let names = vec!["a.md".to_owned()];
+            view.download_named(&explorer, "/srv/src".into(), names, cx)
+        });
+        let read = folder_read(v);
+        assert_eq!(read.target.directory, "/srv/src");
+        let mut behind = screen_in(9, "/srv");
+        behind["screen"]["root"] = json!({"type": "slot", "id": "left",
+            "paneIds": ["p0", "p1"], "activePaneId": "p0"});
+        v.change_screen(behind);
+        assert!(!v.is_shown("folder-row-src"));
+        v.window
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        v.draw();
+        let began = (&mut begins).now_or_never();
+        let unseen = "The file explorer is not in view any more";
+        assert_eq!(began, Some(Err(unseen.to_owned())));
+        assert!(asked(v).is_none());
+
+        assert_eq!(runs(v, UndoMove), "");
+        let (action, _) = arranges(v);
+        let back = Action::Move {
+            entries: vec!["/srv/src/a.md".into()],
+            directory: "/srv".into(),
+        };
+        assert_eq!(action, back);
+    });
+}
+
 /// What the window asks its service to open.
 fn opens(v: &mut Viewer<'_>) -> Vec<String> {
     let sent = std::iter::from_fn(|| v.sent.try_recv().ok());
@@ -411,19 +485,27 @@ fn find_filters_an_explorer() {
     });
 }
 
-/// Answers the question about what there is to compare with, and takes what is
-/// found by typing.
-fn compares_with(v: &mut Viewer<'_>, folder: &str, typed: &str) -> Vec<String> {
+/// The question about what there is to compare with.
+fn asks_to_compare(v: &mut Viewer<'_>, folder: &str) -> CheckoutQuestion {
     assert_eq!(runs(v, CompareBranch), "");
-    let question =
-        std::iter::from_fn(|| v.sent.try_recv().ok()).find_map(|command| match command.kind() {
-            Command::AskCheckout(question) => Some(question.clone()),
-            _ => None,
-        });
-    let Some(CheckoutQuestion::Choices { directory, reply }) = question else {
+    let sent = std::iter::from_fn(|| v.sent.try_recv().ok());
+    let question = { sent }.find_map(|command| match command.kind() {
+        Command::AskCheckout(question) => Some(question.clone()),
+        _ => None,
+    });
+    let question = question.expect("a question");
+    let CheckoutQuestion::Choices { directory, .. } = &question else {
         panic!("{question:?}");
     };
     assert_eq!(directory, folder);
+    question
+}
+
+/// Answers it, and takes what is found by typing.
+fn takes(v: &mut Viewer<'_>, question: CheckoutQuestion, typed: &str) -> Vec<String> {
+    let CheckoutQuestion::Choices { reply, .. } = question else {
+        panic!("{question:?}");
+    };
     let found = Choices {
         branches: ["develop", "fix/a"].map(Into::into).into(),
         worktrees: vec![Worktree {
@@ -442,6 +524,11 @@ fn compares_with(v: &mut Viewer<'_>, folder: &str, typed: &str) -> Vec<String> {
     opens(v)
 }
 
+fn compares_with(v: &mut Viewer<'_>, folder: &str, typed: &str) -> Vec<String> {
+    let question = asks_to_compare(v, folder);
+    takes(v, question, typed)
+}
+
 /// viewer-panes, Commands For Files (Compare from a chat): the same from a
 /// terminal, an explorer and a review.
 #[test]
@@ -456,6 +543,16 @@ fn any_pane_is_compared_with_a_branch_or_worktree() {
         let opened = compares_with(v, "/home/shop", "next");
         assert_eq!(opened, ["review /w/next None from p0"]);
 
+        // The shell goes elsewhere while the list is open. That is about where it
+        // was.
+        in_terminal(v);
+        let question = asks_to_compare(v, "/home/shop");
+        let mut elsewhere = screen_in(5, "/srv");
+        elsewhere["screen"]["sessions"]["s0"]["cwd"] = "/home/elsewhere".into();
+        v.change_screen(elsewhere);
+        let opened = takes(v, question, "develop");
+        assert_eq!(opened, ["review /home/shop Some(\"develop\") from p0"]);
+
         // The marks of an explorer begin there, and its review with them.
         v.click("folder-row-a.md");
         assert!(compares_with(v, "/srv", "develop").is_empty());
@@ -463,6 +560,14 @@ fn any_pane_is_compared_with_a_branch_or_worktree() {
         assert_eq!(opens(v), ["review /srv Some(\"develop\") from p1"]);
         let opened = compares_with(v, "/srv", "next");
         assert_eq!(opened, ["review /w/next None from p1"]);
+        let question = asks_to_compare(v, "/srv");
+        v.view.update(v.window, |view, cx| {
+            let explorer = view.viewers.keys().next().unwrap().clone();
+            view.folder_location(&explorer, "/srv/src".into(), true, cx);
+        });
+        assert!(takes(v, question, "fix").is_empty());
+        let status = v.view.read_with(v.window, |view, _| view.status.clone());
+        assert_eq!(status, "The folder has changed; open the list again");
 
         // A review shows it itself.
         let mut review = screen(8, "/w/fix");

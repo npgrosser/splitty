@@ -3,8 +3,9 @@
 //! rest. That model hears the user's own words and the action, and nothing of
 //! what was read in a chat or a terminal, since such text could have asked for
 //! the action.
-use super::scene::{one_path, quoted, Content, Pane};
-use super::{Action, Files, Scene, Screen, Shot, Stroke, Target, View};
+use super::scene::{quoted, Content, Pane};
+use super::{Action, LastMove, Scene, Screen, Shot, Stroke, Target, View};
+use crate::external_links::from_home;
 use crate::keymap::Command;
 use crate::workspace::PaneKey;
 use serde_json::{json, Value};
@@ -380,12 +381,17 @@ pub(super) fn risk(line: &str) -> Risk {
         true => whole.or(bare_risk(&bare(" "))),
         false => whole,
     };
-    let small = bare("").to_lowercase();
-    let is_taught = ["assistant/skills", "splitty/assistant"].map(|it| small.contains(it));
-    match whole != Risk::None && is_taught.contains(&true) {
+    match whole != Risk::None && names_skills(&bare("").to_lowercase()) {
         true => TEACHES.or(whole),
         false => whole,
     }
+}
+
+/// Whether a text in small letters names the folder with the skills.
+pub(super) fn names_skills(small: &str) -> bool {
+    ["assistant/skills", "splitty/assistant"]
+        .iter()
+        .any(|it| small.contains(it))
 }
 
 /// The same for a line without quotes.
@@ -982,9 +988,7 @@ fn end(pane: &Pane) -> Risk {
     match &pane.content {
         Content::Agent { state, .. } if !RESTS.contains(&state.as_str()) => INTERRUPTS,
         Content::Agent { .. } | Content::Terminal { is_busy: true, .. } => Risk::Unknown,
-        Content::Terminal { .. } | Content::Explorer { .. } | Content::Document { .. } => {
-            Risk::None
-        }
+        Content::Terminal { .. } | Content::Explorer(_) | Content::Document { .. } => Risk::None,
     }
 }
 
@@ -1137,8 +1141,13 @@ impl Action {
                     false => Risk::Unknown.or(typed_risk(strokes)),
                 }
             }
-            Self::Message { .. } | Self::Files { .. } => Risk::Unknown,
-            Self::Run(Command::UndoMove) => Risk::Unknown,
+            Self::Message { .. } => Risk::Unknown,
+            Self::Files { what, .. } if what.teaches() => TEACHES,
+            Self::Files { .. } => Risk::Unknown,
+            Self::Run(Command::UndoMove) => match &scene.last_move {
+                Some(last) if last.teaches() => TEACHES,
+                _ => Risk::Unknown,
+            },
             // What they lose is not on the screen.
             Self::Run(_) if self.needs_focus() => Risk::Unknown,
             Self::SaveTemplate { replaces: true, .. } => REPLACES,
@@ -1260,10 +1269,10 @@ impl Action {
             Self::View { what, .. } => match what {
                 View::Changes(None) => "show what has changed".into(),
                 View::Changes(Some(from)) => format!("show what has changed from {from}"),
-                View::File(path) => format!("open {path}"),
+                View::File(path) => format!("open {}", from_home(path, path)),
                 View::Page(page) => format!("open the web page {}", page.as_str()),
             },
-            Self::Files { what, .. } => what.label(),
+            Self::Files { folder, what, .. } => what.label(folder),
             Self::Note { text, .. } => format!("write this into the scratchpad: \"{text}\""),
             Self::Search(question) => format!("look this up on the web: \"{question}\""),
             Self::Skill(name) => format!("read the skill {name}"),
@@ -1316,6 +1325,10 @@ impl Action {
                 let focused = scene.focused().map(|pane| place(&pane.key));
                 (focused.unwrap_or_default(), None)
             }
+            Self::Run(Command::UndoMove) => {
+                let last = scene.last_move.as_ref();
+                (on(last.and_then(|last| last.host.as_deref())), None)
+            }
             Self::Close(target @ Target::Screen(key)) => {
                 let panes = scene.panes(target).map(|pane| pane.content.describe());
                 let panes = panes.collect::<Vec<_>>().join("; ");
@@ -1324,8 +1337,10 @@ impl Action {
             }
             _ => ("the window".into(), None),
         };
+        let last = scene.last_move.as_ref();
+        let takes_back = last.filter(|_| *self == Self::Run(Command::UndoMove));
         Deed {
-            what: self.label(),
+            what: takes_back.map_or_else(|| self.label(), LastMove::label),
             place,
             shown_in,
             is_pictured: matches!(
@@ -1335,26 +1350,6 @@ impl Action {
                     ..
                 }
             ),
-        }
-    }
-}
-
-impl Files {
-    fn label(&self) -> String {
-        let all = |paths: &[String]| match paths {
-            [] => "what is chosen there".to_owned(),
-            paths => {
-                let paths = paths.iter().map(|path| one_path(path));
-                paths.collect::<Vec<_>>().join(", ")
-            }
-        };
-        match self {
-            Self::Download(paths) => format!("download {}", all(paths)),
-            Self::Move { paths, folder } => format!("move {} to {}", all(paths), one_path(folder)),
-            Self::Rename { path, name } => {
-                format!("rename {} to {}", one_path(path), one_path(name))
-            }
-            Self::NewFolder(path) => format!("make the folder {}", one_path(path)),
         }
     }
 }

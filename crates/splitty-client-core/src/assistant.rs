@@ -6,21 +6,21 @@
 //! and the model runs that one. It has an action of its own where it has to say
 //! more: which one, or which words.
 mod action;
+mod files;
 mod gate;
 mod goals;
 mod prompt;
 mod scene;
 mod words;
 
-pub use action::{
-    Action, Beside, Files, Place, Shot, Stroke, Target, View, Wish, NO_AGENT, NO_PROGRAM,
-};
+pub use action::{Action, Beside, Place, Shot, Stroke, Target, View, Wish, NO_AGENT, NO_PROGRAM};
+pub use files::{became, Explorer, Files, LastMove, Those};
 pub use gate::{
     answered, gives_a_task, question, Deed, Gate, CHANGED, PICTURED, RESTLESS, UNSEEN, UNSTEADY,
 };
 pub use goals::{asks_something, is_among, is_same, Goal, Goals, Outcome, Stage, Told};
 pub use prompt::{instructions, search_rules, tools};
-pub use scene::{Content, Fact, Host, Ids, Link, Pane, Scene, Screen, Template};
+pub use scene::{exact, Content, Fact, Host, Ids, Link, Pane, Scene, Screen, Template};
 pub use words::{is_stop, reply, typed};
 
 use crate::keymap::Command;

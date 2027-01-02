@@ -205,8 +205,9 @@ fn chosen_files_move_into_a_folder_and_back() {
 
         v.click("file-notice-Undo");
         let (action, request) = arranges(v);
+        // The last one comes first.
         let expected = Action::Move {
-            entries: vec!["/srv/src/a.md".into(), "/srv/src/b.html".into()],
+            entries: vec!["/srv/src/b.html".into(), "/srv/src/a.md".into()],
             directory: "/srv".into(),
         };
         assert_eq!(action, expected);

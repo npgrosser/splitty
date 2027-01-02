@@ -6,7 +6,7 @@
 //! The same panel lists the tabs and files that were used last (`recent`), and
 //! what a pane can be compared with (`viewer::checkout`).
 use super::recent::Recents;
-use super::viewer::{Start, Starts};
+use super::viewer::{Asked, Start, Starts};
 use super::*;
 use splitty_client_core::{external_links::WebUrl, pages};
 
@@ -16,9 +16,8 @@ pub(super) enum PaletteCommand {
     Run(KeyCommand),
     /// The address that was typed in place of a command.
     OpenPage(WebUrl),
-    /// Compare a pane with this, which its service has named over this
-    /// connection.
-    Start(PaneKey, SourceToken, Start),
+    /// Compare a pane with this, which its service has named when it was asked.
+    Start(Asked, Start),
 }
 
 pub(super) struct PaletteEntry {
@@ -326,9 +325,7 @@ impl Workspace {
                     self.open_page_in_use(&pane, address, cx);
                 }
             }
-            PaletteCommand::Start(pane, source, start) => {
-                self.start_chosen(&pane, source, start, cx)
-            }
+            PaletteCommand::Start(asked, start) => self.start_chosen(&asked, start, cx),
         }
     }
 

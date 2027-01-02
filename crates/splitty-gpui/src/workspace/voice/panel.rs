@@ -8,12 +8,13 @@ use super::acts::{Ground, MARKED};
 use super::mode::{wants, Agrees, Ask, Ear, Mode, Trouble, Wants};
 use super::*;
 use crate::voice::Voice;
+use crate::workspace::viewer::says_moved;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::input::Textarea;
 use splitty_client_core::assistant::{
     is_among, Action, Files, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
 };
-use splitty_client_core::external_links::WebUrl;
+use splitty_client_core::external_links::{from_home, WebUrl};
 use splitty_voice::settings::{Place, Spot};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -58,6 +59,8 @@ const SLIPS: f32 = 4.;
 const SIGNS: f32 = 26.;
 /// Between two rows.
 const GAPS: f32 = 4.;
+/// So many files are named in a question.
+const MOST_NAMED: usize = 20;
 /// The microphone in the pill, and the ways that are there while the pointer is
 /// on that.
 const EAR: f32 = 24.;
@@ -2523,6 +2526,12 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             .border_color(cx.theme().border)
             .bg(cx.theme().muted.opacity(0.5))
     };
+    let files = |paths: &mut dyn ExactSizeIterator<Item = String>| {
+        let more = paths.len().saturating_sub(MOST_NAMED);
+        let more = (more > 0).then(|| caption(format!("and {more} more")));
+        let named: Vec<_> = paths.take(MOST_NAMED).map(|path| command(&path)).collect();
+        frame().children(named).children(more)
+    };
     let wording = |label: &'static str| {
         ask.text.as_ref().map(|text| {
             let frame = frame().px_0().py_0();
@@ -2618,20 +2627,48 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             };
             ("Open this page?".into(), scene.place_of(pane), body)
         }
-        Action::Files { pane, what } => {
+        Action::Files { pane, folder, what } => {
+            // What is in the folder of the explorer needs only its name.
+            let at = |path: &String| {
+                let inside = path.strip_prefix(folder.trim_end_matches('/'));
+                let inside = inside.and_then(|path| path.strip_prefix('/'));
+                let inside = inside.filter(|path| !path.is_empty() && !path.starts_with('~'));
+                let path = inside.map_or_else(|| from_home(path, folder), str::to_owned);
+                hosts::display(&path)
+            };
             let (what, paths) = match what {
-                Files::Download(paths) => ("Download?".into(), paths.as_slice()),
-                Files::Move { paths, folder } => (format!("Move to {folder}?"), paths.as_slice()),
-                Files::Rename { path, name } => {
-                    (format!("Rename to {name}?"), std::slice::from_ref(path))
+                Files::Download(those) => ("Download?".into(), those.paths.as_slice()),
+                Files::Move { those, folder } => {
+                    (format!("Move to {}?", at(folder)), those.paths.as_slice())
                 }
+                Files::Rename { path, name } => (
+                    format!("Rename to {}?", hosts::display(name)),
+                    std::slice::from_ref(path),
+                ),
                 Files::NewFolder(path) => ("Make this folder?".into(), std::slice::from_ref(path)),
             };
-            let body = match paths {
-                [] => caption("What is chosen there.".into()),
-                paths => frame().children(paths.iter().map(command)),
+            let place = [
+                scene.place_of(pane),
+                hosts::display(&from_home(folder, folder)),
+            ];
+            let body = files(&mut paths.iter().map(at));
+            (what, place.join(" · "), Some(body))
+        }
+        Action::Run(KeyCommand::UndoMove) => {
+            let last = match &ask.job.ground {
+                Some(Ground::Moved(Some(last))) => Some(last),
+                _ => None,
             };
-            (what, scene.place_of(pane), Some(body))
+            let body = last.map(|last| {
+                let now = last.steps.iter().map(|step| from_home(&step.to, &step.to));
+                files(&mut now.map(|path| hosts::display(&path)))
+            });
+            let place = last.into_iter().flat_map(|last| {
+                let host = last.host.as_deref().map(hosts::display);
+                [says_moved(&last.steps), host].into_iter().flatten()
+            });
+            let place = place.collect::<Vec<_>>().join(" · ");
+            (format!("{}?", KeyCommand::UndoMove.title()), place, body)
         }
         Action::Split {
             pane, command: run, ..

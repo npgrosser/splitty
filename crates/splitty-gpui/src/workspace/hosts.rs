@@ -407,7 +407,7 @@ pub(super) fn display(text: &str) -> String {
     text.chars()
         .map(|ch| {
             if ch.is_control()
-                || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             {
                 '\u{fffd}'
             } else {
@@ -3861,8 +3861,8 @@ mod tests {
 
     #[test]
     fn display_removes_direction_overrides_without_changing_host_identity() {
-        let raw = "alpha\u{202e}beta\n";
-        assert_eq!(display(raw), "alpha\u{fffd}beta\u{fffd}");
-        assert_eq!(raw, "alpha\u{202e}beta\n");
+        let raw = "alpha\u{202e}beta\n\u{2028}";
+        assert_eq!(display(raw), "alpha\u{fffd}beta\u{fffd}\u{fffd}");
+        assert_eq!(raw, "alpha\u{202e}beta\n\u{2028}");
     }
 }

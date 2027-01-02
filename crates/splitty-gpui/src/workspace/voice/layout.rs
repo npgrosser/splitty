@@ -5,7 +5,7 @@ use super::names::Known;
 use super::*;
 use crate::workspace::hosts::{HostAction, HostGroupTarget};
 use crate::workspace::viewer::{no_branches, Start};
-use splitty_client_core::assistant::{Place, View};
+use splitty_client_core::assistant::{exact, Place, View};
 use splitty_client_core::external_links::{named_file, path_from, LinkedFile};
 use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
 use splitty_client_core::workspace::diff::LAST_COMMIT;
@@ -40,13 +40,10 @@ fn last_part(path: &str) -> &str {
 /// worktree. The error names those that are there.
 fn start_called(name: &str, folder: &str, found: &Choices) -> Result<Start, String> {
     let branches = || found.branches.iter();
-    // That of a remote is no second one.
+    // Everywhere else what stands before a name can be a part of it.
     let is_copy = |branch: &String| {
-        let is_of = |other: &String| {
-            let remote = branch.strip_suffix(other.as_str());
-            remote.is_some_and(|remote| remote.ends_with('/'))
-        };
-        branches().any(is_of)
+        let own = branch.strip_prefix("origin/");
+        own.is_some_and(|own| branches().any(|other| other == own))
     };
     let is_last = |path: &str| last_part(path).eq_ignore_ascii_case(name);
     let alike: Vec<_> = branches()
@@ -60,22 +57,23 @@ fn start_called(name: &str, folder: &str, found: &Choices) -> Result<Start, Stri
     let there: Vec<_> = worktrees()
         .filter(|it| path.as_ref() == Some(it) || is_last(it))
         .collect();
-    let exact: Vec<_> = branches().filter(|it| *it == name).collect();
-    match (&*exact, &*alike, &*short, &*there) {
+    let same: Vec<_> = branches().filter(|it| *it == name).collect();
+    match (&*same, &*alike, &*short, &*there) {
         ([branch, ..], ..) | (_, [branch], ..) | (_, [], [branch], _) => {
             Ok(Start::Branch(Some(branch.to_string())))
         }
         (_, [], [], [worktree]) => Ok(Start::Worktree(worktree.to_string())),
         _ => {
-            let named = branches().map(String::as_str).take(MAX_NAMED);
+            let named = branches().map(|branch| exact(branch)).take(MAX_NAMED);
             let mut known = named.collect::<Vec<_>>().join(", ");
-            let worktrees = worktrees().map(|path| last_part(path)).take(MAX_NAMED);
-            let worktrees = worktrees.collect::<Vec<_>>().join(", ");
+            let worktrees = worktrees().map(|path| exact(last_part(path)));
+            let worktrees = worktrees.take(MAX_NAMED).collect::<Vec<_>>().join(", ");
             if !worktrees.is_empty() {
                 known += &format!(". Other worktrees: {worktrees}");
             }
             Err(format!(
-                "It is not clear which branch {name} is. There are: {known}"
+                "It is not clear which branch {} is. There are: {known}",
+                exact(name)
             ))
         }
     }
@@ -326,7 +324,9 @@ mod tests {
             "origin/old",
             "fix/Login",
             "fix/export",
-            "me/fix/export",
+            "origin/fix/export",
+            "fix/import",
+            "me/fix/import",
         ];
         let found = Choices {
             branches: branches.map(Into::into).into(),
@@ -340,7 +340,7 @@ mod tests {
             ("origin/main", "origin/main"),
             ("FEAT/login", "feat/login"),
             ("old", "origin/old"),
-            // The one of somebody else ends in the whole name.
+            // What the remote has of it is no second one.
             ("export", "fix/export"),
         ] {
             assert_eq!(start(name), branch(is), "{name}");
@@ -352,11 +352,12 @@ mod tests {
         ] {
             assert_eq!(start(name), Ok(Start::Worktree(path.into())), "{name}");
         }
-        // Two are called so.
-        for name in ["login", "gone", ""] {
+        // Two are called so, or none.
+        for name in ["login", "import", "gone", ""] {
             let error = start(name).unwrap_err();
+            let branches = "\"fix/Login\", \"fix/export\"";
             assert!(
-                error.contains("fix/Login, fix/export") && error.ends_with("next, export"),
+                error.contains(branches) && error.ends_with("\"next\", \"export\""),
                 "{name}: {error}"
             );
         }

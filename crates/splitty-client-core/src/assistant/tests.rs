@@ -1,4 +1,5 @@
 use super::*;
+use crate::document::entries::Step;
 use crate::settings::SettingsField;
 use crate::workspace::{MovePlacement, SourceWorkspace};
 use serde_json::{json, Value};
@@ -25,12 +26,11 @@ fn terminal(title: &str, is_busy: bool) -> Content {
 
 /// An explorer in which the user has chosen these.
 fn explorer(chosen: &[&str]) -> Content {
-    Content::Explorer {
-        directory: "~/code/shop".into(),
+    Content::Explorer(Explorer {
+        directory: "/home/me/code/shop".into(),
         chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
-        more: 0,
         only_changed: false,
-    }
+    })
 }
 
 /// Two screens here and one on a host. The first one is in view. The library
@@ -81,6 +81,7 @@ fn scene() -> Scene {
         skills: vec![("mail".into(), "Read my mail".into())],
         settings: vec![(SettingsField::FontSize, "14".into())],
         back: None,
+        last_move: None,
     }
 }
 
@@ -129,32 +130,38 @@ settings now: appearance.fontSize "14"
 #[test]
 fn the_list_tells_what_is_chosen_in_an_explorer() {
     let mut scene = scene();
-    for (more, only_changed, expected) in [
-        (
-            0,
-            false,
-            "the user has chosen \"a.md\" \"my notes\" (visible)",
-        ),
+    let all = ["a.md", "my  \"notes\"", "c\u{2028}d", "4", "5", "6", "7"];
+    let first = "\"a.md\" \"my  \\\"notes\\\"\" \"c\\u2028d\"";
+    let shop = "file explorer in \"~/code/shop\"";
+    for (chosen, only_changed, expected) in [
+        (0, false, String::new()),
+        (3, false, format!(", the user has chosen {first}")),
         (
             7,
             true,
-            "lists only changed files, the user has chosen \"a.md\" \"my notes\" and 7 more (visible)",
+            format!(
+                ", lists only changed files, the user has chosen {first} \"4\" \"5\" and 2 more"
+            ),
         ),
     ] {
-        scene.screens[0].panes[1].content = Content::Explorer {
-            directory: "~/code/shop".into(),
-            chosen: vec!["a.md".into(), "my notes".into()],
-            more,
-            only_changed,
-        };
+        let mut content = explorer(&all[..chosen]);
+        if let Content::Explorer(explorer) = &mut content {
+            explorer.only_changed = only_changed;
+        }
+        scene.screens[0].panes[1].content = content;
         let text = listed(&scene, &mut Ids::default());
-        let line = format!("  pane p2 file explorer in \"~/code/shop\", {expected}");
+        let line = format!("  pane p2 {shop}{expected} (visible)");
         assert!(text.lines().any(|found| found == line), "{line} in {text}");
     }
-    scene.screens[0].panes[1].content = explorer(&[]);
-    let text = listed(&scene, &mut Ids::default());
-    let line = "  pane p2 file explorer in \"~/code/shop\" (visible)";
-    assert!(text.lines().any(|found| found == line), "{text}");
+    // A call is about what the model knew of it.
+    let known = scene.explorers();
+    assert_eq!(known.len(), 1);
+    scene.screens[0].panes[1].content = explorer(&["new.md"]);
+    let now = scene.clone();
+    assert_ne!(now.explorers(), known);
+    assert_eq!(now.with_explorers(&known).explorers(), known);
+    scene.screens[0].panes[1].content = terminal("zsh", false);
+    assert_eq!(scene.clone().with_explorers(&known), scene);
 }
 
 #[test]
@@ -489,30 +496,33 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     scene.screens[0].panes[1].content = explorer(&[]);
 
     let does = |what: Files| {
-        let pane = pane.clone();
-        Ok(Action::Files { pane, what })
+        let (pane, folder) = (pane.clone(), "/home/me/code/shop".into());
+        Ok(Action::Files { pane, folder, what })
     };
-    let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect();
+    let those = |paths: &[&str], are_chosen| Those {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        are_chosen,
+    };
     let call = |name: &str, arguments: Value| with(&scene, name, arguments);
     let moved = Files::Move {
-        paths: paths(&["a.md", "my notes"]),
-        folder: "docs".into(),
+        those: those(&["/home/me/code/shop/a.md", "/srv/my notes"], false),
+        folder: "/home/me/code/shop/docs".into(),
     };
-    let both = json!([" a.md ", "my notes"]);
+    let both = json!(["a.md", "/srv/my notes"]);
     assert_eq!(call("move_files", moves(both)), does(moved));
     let load = |paths: Value| json!({"pane": "p2", "paths": paths});
-    let src = Files::Download(paths(&["../src"]));
+    let src = Files::Download(those(&["/home/me/code/src"], false));
     assert_eq!(call("download", load(json!(["../src"]))), does(src));
     let rename = |path: &str, name: &str| json!({"pane": "p2", "path": path, "name": name});
     let renamed = Files::Rename {
-        path: "docs/a.md".into(),
+        path: "/home/me/docs/a.md".into(),
         name: "b.md".into(),
     };
     assert_eq!(
-        call("rename_file", rename("docs/a.md", "b.md")),
+        call("rename_file", rename("~/docs/a.md", "b.md")),
         does(renamed)
     );
-    let folder = Files::NewFolder("docs/new".into());
+    let folder = Files::NewFolder("/home/me/code/shop/docs/new".into());
     assert_eq!(
         call("new_folder", rename("docs/new", "")),
         does(folder.clone())
@@ -522,7 +532,6 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         ("rename_file", rename("a.md", "docs/a.md"), "no /"),
         ("rename_file", rename("a.md", " "), "empty"),
         ("rename_file", rename("", "b.md"), "empty"),
-        ("new_folder", rename("a\nb", ""), "one line"),
         ("move_files", moves(json!(["a.md", ""])), "empty"),
         ("move_files", moves(json!([])), "Nothing is chosen"),
         ("download", load(json!([])), "Nothing is chosen"),
@@ -534,8 +543,9 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     // What the user has chosen there needs no name.
     let mut chosen = scene.clone();
     chosen.screens[0].panes[1].content = explorer(&["a.md"]);
-    let those = with(&chosen, "download", load(json!([])));
-    assert_eq!(those, does(Files::Download(Vec::new())));
+    let load_it = with(&chosen, "download", load(json!([])));
+    let it = those(&["/home/me/code/shop/a.md"], true);
+    assert_eq!(load_it, does(Files::Download(it)));
 
     // Nothing of it happens out of sight, and a judge hears all of it.
     let action = does(folder).unwrap();
@@ -547,8 +557,9 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         let (_, text, _) = question(&["mach das".into()], &deed, None);
         serde_json::from_str::<Value>(&text).unwrap()
     };
-    let told = hears(those.unwrap(), &chosen);
-    assert_eq!(told["action"], "download what is chosen there");
+    let told = hears(load_it.unwrap(), &chosen);
+    let action = "download \"~/code/shop/a.md\" (what the user has chosen there)";
+    assert_eq!(told["action"], action);
     let place =
         "file explorer in \"~/code/shop\", the user has chosen \"a.md\", in screen \"web\" \
                  on this computer";
@@ -557,6 +568,37 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
     let all = call("move_files", moves(json!(many))).unwrap();
     let told = hears(all, &scene)["action"].to_string();
     assert!(many.iter().all(|name| told.contains(name)), "{told}");
+
+    // What the assistant goes by afterwards, only the user decides.
+    let skills = "~/.config/splitty/assistant/skills";
+    let into = json!({"pane": "p2", "paths": ["mail"], "folder": skills});
+    let teaches = call("move_files", into).unwrap().gate(&scene, false);
+    let Gate::Ask(why) = &teaches else {
+        panic!("{teaches:?}");
+    };
+    assert!(why.contains("skills"), "{why}");
+    let undo = Action::Run(Command::UndoMove);
+    let mut moved = scene.clone();
+    let last = |from: &str, to: &str| {
+        let step = Step {
+            from: Some(from.into()),
+            to: to.into(),
+        };
+        Some(LastMove {
+            host: Some("devbox".into()),
+            steps: [step].into(),
+        })
+    };
+    moved.last_move = last("/srv/a.md", "/srv/docs/a.md");
+    let told = hears(undo.clone(), &moved);
+    let back =
+        "take the last move or new name back: \"/srv/docs/a.md\" becomes \"/srv/a.md\" again";
+    assert_eq!(
+        (&told["action"], &told["place"]),
+        (&json!(back), &json!("on devbox"))
+    );
+    moved.last_move = last("/home/me/.config/splitty/assistant/skills/a", "/srv/a");
+    assert_eq!(undo.gate(&moved, false), teaches);
 }
 
 #[test]

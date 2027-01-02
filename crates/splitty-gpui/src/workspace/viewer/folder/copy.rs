@@ -27,6 +27,18 @@ fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Ask where a file goes, from the download folder on. Finding that can wait for
+/// a disk. None where the user leaves it.
+fn ask_where(name: String, cx: &Context<Workspace>) -> Task<Result<Option<PathBuf>, String>> {
+    let folder = cx.background_spawn(async { download_dir().unwrap_or_default() });
+    cx.spawn(async move |_, cx| {
+        let folder = folder.await;
+        let choice = cx.update(|cx| cx.prompt_for_new_path(&folder, Some(&name)));
+        let choice = choice.await.unwrap_or(Ok(None));
+        choice.map_err(|error| error.to_string())
+    })
+}
+
 impl ViewerPane {
     pub(in crate::workspace::viewer) fn copy_name(&self) -> Option<String> {
         self.original.as_ref()?;
@@ -104,10 +116,10 @@ impl Workspace {
             return self.start_download(key, cx);
         };
         let source = entry.source;
-        let choice = cx.prompt_for_new_path(&download_dir().unwrap_or_default(), Some(&name));
+        let choice = ask_where(name, cx);
         cx.spawn(async move |this, cx| {
             let result = match choice.await {
-                Ok(Ok(Some(target))) => {
+                Ok(Some(target)) => {
                     cx.background_spawn(async move {
                         match publish(&target, &bytes) {
                             Ok(()) => Taken::Saved(target),
@@ -119,8 +131,8 @@ impl Workspace {
                     })
                     .await
                 }
-                Ok(Err(error)) => Taken::Failed(error.to_string()),
-                _ => return,
+                Err(error) => Taken::Failed(error),
+                Ok(None) => return,
             };
             let _ = this.update(cx, |this, cx| {
                 this.note_saved_file(source, "viewer-copy".into(), result, cx)
@@ -189,16 +201,16 @@ impl Workspace {
         {
             return false;
         }
-        let choice = cx.prompt_for_new_path(&download_dir().unwrap_or_default(), Some(&name));
+        let choice = ask_where(name.clone(), cx);
         let commands = self.commands.clone();
         let size = target.size;
         let task = cx.spawn(async move |this, cx| {
             let source = target.source;
             let key = target.key.clone();
             let saved = match choice.await {
-                Ok(Ok(Some(path))) => Some(stream(target, path, commands, &this, cx).await),
-                Ok(Err(err)) => Some(Err(err.to_string())),
-                _ => None,
+                Ok(Some(path)) => Some(stream(target, path, commands, &this, cx).await),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
             };
             let _ = this.update(cx, |window, cx| {
                 if let Some(entry) = window.viewers.get_mut(&key) {

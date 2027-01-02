@@ -1,6 +1,7 @@
 //! The assistant works with files: in an explorer, as the user does, and with
 //! the changes from another branch.
 use super::*;
+use splitty_client_core::assistant::Explorer;
 use splitty_client_core::capability;
 use splitty_client_core::document::entries::{split, Action as Arrange, Outcome as Arranged, Step};
 use splitty_client_core::document::folders::{Entry, Kind, Listing};
@@ -9,6 +10,7 @@ use splitty_client_core::document::{FolderAnswer, FolderAsk};
 use splitty_client_core::native_workspace::{
     CheckoutQuestion, Choices, FolderData, ViewerContent, ViewerUpdate, Worktree,
 };
+use splitty_client_core::workspace::PaneKey;
 
 /// A computer with the folder `/srv/shop`: the terminal `p0` works there, and
 /// the explorer `p1` beside it shows it.
@@ -57,6 +59,14 @@ fn with_shop(window: &mut VisualTestContext, view: Entity<Workspace>, run: impl 
 impl Shop<'_> {
     fn updates<T>(&mut self, run: impl FnOnce(&mut Workspace) -> T) -> T {
         update(self.window, &self.view, |w, _, _| run(w))
+    }
+
+    /// The explorer, and what it shows now.
+    fn explorer(&mut self) -> (PaneKey, Explorer) {
+        let shown = update(self.window, &self.view, |w, _, cx| {
+            w.voice_scene(cx).explorers()
+        });
+        shown.into_iter().next().unwrap()
     }
 
     /// The window hears which panes there are.
@@ -281,9 +291,9 @@ fn it_works_with_files_in_an_explorer() {
         ];
         mind.respond("r1", calls).await;
         for what in [
-            "make the folder",
-            "move what is chosen there to",
-            "rename \\\"docs/a.md\\\"",
+            "make the folder \\\"/srv/shop/docs\\\"",
+            "move \\\"/srv/shop/a.md\\\" (what the user has chosen there) to",
+            "rename \\\"/srv/shop/docs/a.md\\\" to \\\"b.md\\\"",
         ] {
             let question = mind.judged(&harmless()).await;
             assert!(
@@ -293,9 +303,9 @@ fn it_works_with_files_in_an_explorer() {
         }
         let results = told(&mind.asked().await);
         let expected = [
-            "c1: It is there.",
-            "c2: Moved a.md to docs",
-            "c3: Renamed a.md to b.md",
+            "c1: \"/srv/shop/docs\" is there now",
+            "c2: \"/srv/shop/a.md\" is now \"/srv/shop/docs/a.md\"",
+            "c3: \"/srv/shop/docs/a.md\" is now \"/srv/shop/docs/b.md\"",
         ];
         assert_eq!(results[..3], expected);
 
@@ -303,12 +313,14 @@ fn it_works_with_files_in_an_explorer() {
         let load = |id, paths: &[&str]| step(id, "download", json!({"pane": "p2", "paths": paths}));
         mind.respond("r2", [undo, load("c5", &["src", ".env"])])
             .await;
-        for what in ["Undo Move or Rename", "download \\\"src\\\""] {
+        let back = "\\\"/srv/shop/docs/b.md\\\" becomes \\\"/srv/shop/docs/a.md\\\" again";
+        for what in [back, "download \\\"/srv/shop/src\\\""] {
             let question = mind.judged(&harmless()).await;
             assert!(question.contains(what), "{question}");
         }
         let results = told(&mind.asked().await);
-        assert_eq!(results[0], "c4: Renamed b.md to a.md");
+        let undone = "c4: \"/srv/shop/docs/b.md\" is now \"/srv/shop/docs/a.md\"";
+        assert_eq!(results[0], undone);
         assert!(
             results[1].starts_with("c5: It has begun."),
             "{}",
@@ -330,14 +342,14 @@ fn it_works_with_files_in_an_explorer() {
         mind.respond("r3", calls).await;
         mind.judged(&harmless()).await;
         let results = told(&mind.asked().await);
-        let gone = "c6: Problem: gone is not in the list of that folder";
+        let gone = "c6: Problem: \"gone\" is not in the list of that folder";
         assert_eq!(results[0], gone);
         for (at, id) in [(1, "c7"), (2, "c8"), (3, "c9"), (5, "c11")] {
             assert_eq!(results[at], format!("{id}: It is there."));
         }
         let unknown = &results[4];
         assert!(
-            unknown.contains("main, fix/export. Other worktrees: next"),
+            unknown.contains("\"main\", \"fix/export\". Other worktrees: \"next\""),
             "{unknown}"
         );
         // It knows what has opened, and can go on in it.
@@ -371,7 +383,7 @@ fn it_works_with_files_in_an_explorer() {
                 "changes of /srv/next from its start beside p1",
                 "changes of /srv/shop/src from HEAD beside p1",
                 "branches of /srv/shop/src",
-                "open /srv/shop/src/src beside p1",
+                "open /srv/shop/src beside p1",
             ];
             assert_eq!(shop.did, expected);
         });
@@ -401,8 +413,9 @@ fn it_asks_before_it_moves_files_and_leaves_uploads_to_the_user() {
             mind.respond("r2", []).await;
             news = told(&mind.asked().await).join("\n");
         }
-        let moved = "move \"a.md\", \".env\" to \"src\". Moved 2 items to src";
-        assert!(news.contains(moved), "{news}");
+        let agreed = "move \"/srv/shop/a.md\", \"/srv/shop/.env\" to \"/srv/shop/src\". ";
+        let moved = "\"/srv/shop/.env\" is now \"/srv/shop/src/.env\"";
+        assert!(news.contains(agreed) && news.contains(moved), "{news}");
         tells.send(()).unwrap();
         mind.respond("r3", [done("c3", "Aufräumen", "")]).await;
         mind.rest().await;
@@ -428,6 +441,98 @@ fn it_asks_before_it_moves_files_and_leaves_uploads_to_the_user() {
             shop.comes("the end", |_| is_told.try_recv().ok());
             let moved = "move /srv/shop/a.md /srv/shop/.env to /srv/shop/src";
             assert_eq!(shop.did, [moved]);
+        });
+    });
+    script.join().unwrap();
+}
+
+/// assistant, A Fixed Set Of Actions (The explorer goes elsewhere) and What Waits
+/// For The User (Another move in between): the user looks at something else
+/// while the model thinks, and before they answer.
+#[test]
+fn a_step_is_about_the_files_that_were_meant() {
+    let (tells, is_told) = std::sync::mpsc::channel();
+    let (leaves, mut has_left) = mpsc::unbounded_channel();
+    let (service, script) = serve(move |fake| async move {
+        let mut mind = fake.accept().await;
+        mind.asked().await;
+        tells.send(()).unwrap();
+        has_left.recv().await.unwrap();
+        let step = |id, name, arguments| act(id, name, "Aufräumen", false, arguments);
+        let chosen = json!({"pane": "p2", "paths": [], "folder": "docs"});
+        let named = json!({"pane": "p2", "path": ".env", "name": "env"});
+        let calls = [
+            step("c1", "move_files", chosen),
+            step("c2", "rename_file", named),
+            step("c3", "command", json!({"name": "Undo Move or Rename"})),
+        ];
+        mind.respond("r1", calls).await;
+        let mut news = String::new();
+        while !news.contains("is now \"/srv/shop/src/old.md\"") {
+            news = told(&mind.asked().await).join("\n");
+            mind.respond("r2", []).await;
+        }
+        tells.send(()).unwrap();
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        with_shop(window, view, |shop| {
+            let mut settings = typing();
+            settings.asks = Asks::Always;
+            let _directory = speech(shop.window, &service, Some(key()), settings);
+            click(shop.window, "folder-row-a.md");
+            asks_for(shop.window, "räum hier auf");
+            shop.comes("its turn", |_| is_told.try_recv().ok());
+            // By its call a file of the same name is chosen in another folder.
+            click(shop.window, "folder-row-src");
+            shop.comes("the folder", |shop| {
+                (shop.explorer().1.directory == "/srv/shop/src").then_some(())
+            });
+            shop.comes("its list", |shop| {
+                shop.window.debug_bounds("folder-row-a.md")
+            });
+            click(shop.window, "folder-row-a.md");
+            assert_eq!(shop.explorer().1.paths(), ["/srv/shop/src/a.md"]);
+            leaves.send(()).unwrap();
+            let question = |shop: &mut Shop, what: fn(&[Action]) -> bool| {
+                shop.comes("the question", |shop| {
+                    what(&asks(shop.window, &shop.view)).then_some(())
+                });
+                pass(shop.window, 400);
+            };
+            question(shop, |asked| {
+                matches!(asked, [Action::Files { .. }, Action::Files { .. }])
+            });
+            click(shop.window, "assistant-confirm");
+            let did = |shop: &mut Shop, what: &str| {
+                shop.comes(what, |shop| {
+                    (shop.did.last().map(String::as_str) == Some(what)).then_some(())
+                });
+            };
+            did(shop, "rename /srv/shop/.env env");
+            let moved = "move /srv/shop/a.md to /srv/shop/docs";
+            assert_eq!(shop.did, [moved, "rename /srv/shop/.env env"]);
+
+            // What was moved last is something else when they answer.
+            let undoes = |asked: &[Action]| *asked == [Action::Run(KeyCommand::UndoMove)];
+            question(shop, undoes);
+            let (explorer, _) = shop.explorer();
+            update(shop.window, &shop.view, |w, _, cx| {
+                let rename = Arrange::Rename {
+                    path: "/srv/shop/src/old.md".into(),
+                    name: "new.md".into(),
+                };
+                let ends = w.arrange_by_path(&explorer, vec![rename], cx);
+                ends.unwrap().detach();
+            });
+            did(shop, "rename /srv/shop/src/old.md new.md");
+            pass(shop.window, 400);
+            click(shop.window, "assistant-confirm");
+            question(shop, undoes);
+            did(shop, "rename /srv/shop/src/old.md new.md");
+            click(shop.window, "assistant-confirm");
+            did(shop, "rename /srv/shop/src/new.md old.md");
+            shop.comes("the end", |_| is_told.try_recv().ok());
         });
     });
     script.join().unwrap();

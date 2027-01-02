@@ -5,7 +5,7 @@
 //! link is followed only by a click of the user ([`links`]).
 mod changes;
 mod checkout;
-pub(super) use checkout::{no_branches, Start, Starts};
+pub(super) use checkout::{no_branches, Asked, Start, Starts};
 mod diff;
 pub(super) use diff::line_counts;
 mod edit;
@@ -14,7 +14,7 @@ mod folder;
 mod links;
 pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
 pub(crate) use folder::EntryDrag;
-pub(super) use folder::{into_folder, Explorers, Told};
+pub(super) use folder::{into_folder, says_moved, Ended, Explorers};
 pub(super) use links::AwaitedPlace;
 mod trust;
 pub(super) use trust::HtmlTrust;

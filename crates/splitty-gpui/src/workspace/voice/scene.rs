@@ -4,14 +4,14 @@
 use super::names::Known;
 use super::*;
 use crate::workspace::drawer::split_title_icon;
-use splitty_client_core::assistant::{Content, Host, Link, Pane, Scene, Screen};
+use crate::workspace::recent::Machine;
+use splitty_client_core::assistant::{
+    Content, Explorer, Host, LastMove, Link, Pane, Scene, Screen,
+};
 use splitty_client_core::settings::SettingsField;
 use splitty_client_core::workspace::{
     PaneKey, ProgramState, ScreenState, SourceStatus, ViewerSource,
 };
-
-/// So many names of what is chosen in an explorer tell what it is about.
-const MAX_CHOSEN: usize = 5;
 
 /// A folder as a shell there takes it, without the name of the user: the home
 /// of a user is `~`.
@@ -73,6 +73,18 @@ impl Workspace {
                     .unwrap_or_default(),
             });
         }
+        let last_move = self.last_move().map(|(machine, steps)| LastMove {
+            host: match machine {
+                Machine::ThisComputer => None,
+                Machine::Host(target) => {
+                    let known = hosts.iter().find(|known| known.target == *target);
+                    Some(
+                        known.map_or_else(|| "another computer".into(), |known| known.name.clone()),
+                    )
+                }
+            },
+            steps: steps.clone(),
+        });
         let hosts = hosts.into_iter().map(|known| {
             let link = link(&known);
             let seen = match link {
@@ -96,6 +108,7 @@ impl Workspace {
             skills: self.voice.library.known_skills(),
             settings: self.voice_settings(cx),
             back: self.voice.back.as_ref().map(|back| back.from.clone()),
+            last_move,
         }
     }
 
@@ -147,6 +160,16 @@ impl Workspace {
         .collect()
     }
 
+    /// What an explorer shows.
+    pub(super) fn explorer(&self, key: &PaneKey) -> Option<Explorer> {
+        let chosen = self.chosen_entries(key).into_iter();
+        Some(Explorer {
+            directory: self.folder_path(key)?.to_owned(),
+            chosen: chosen.map(Into::into).collect(),
+            only_changed: self.lists_only_changed(key),
+        })
+    }
+
     fn voice_content(
         &self,
         source: &SourceWorkspace,
@@ -157,14 +180,8 @@ impl Workspace {
         let mut panes = state.panes.iter();
         let pane = panes.find(|(id, _)| id.as_str() == key.pane_id());
         let pane = pane.map(|(_, pane)| pane);
-        if let Some(directory) = self.folder_path(key) {
-            let all = self.chosen_entries(key);
-            return Content::Explorer {
-                directory: folder(directory),
-                more: all.len().saturating_sub(MAX_CHOSEN),
-                chosen: all.into_iter().take(MAX_CHOSEN).map(Into::into).collect(),
-                only_changed: self.lists_only_changed(key),
-            };
+        if let Some(explorer) = self.explorer(key) {
+            return Content::Explorer(explorer);
         }
         let viewer = pane.and_then(|pane| pane.viewer.as_ref());
         if let Some(viewer) = viewer {

@@ -242,6 +242,16 @@ pub fn path_from(name: &str, folder: &str) -> Option<String> {
     }
 }
 
+/// The same path for somebody who is not told the name of the user: the home in
+/// which `folder` is becomes `~`, as `path_from` takes it.
+pub fn from_home(path: &str, folder: &str) -> String {
+    let rest = home(folder).and_then(|home| path.strip_prefix(home));
+    match rest.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+        Some(rest) => format!("~{rest}"),
+        None => path.to_owned(),
+    }
+}
+
 /// A path as an absolute one, from `folder` where it is relative.
 fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
     let folder = folder.filter(|folder| folder.starts_with('/'));
@@ -476,6 +486,16 @@ mod tests {
             assert_eq!(path_from(name, folder).as_deref(), path, "{name}");
         }
         assert_eq!(path_from("~", "/srv"), None);
+        for (path, told) in [
+            ("/home/me", "~"),
+            ("/home/me/app/~", "~/app/~"),
+            ("/home/me2/app", "/home/me2/app"),
+            ("/srv/x", "/srv/x"),
+        ] {
+            assert_eq!(from_home(path, folder), told);
+            assert_eq!(path_from(told, folder).as_deref(), Some(path));
+        }
+        assert_eq!(from_home("/home/me/app", "/srv"), "/home/me/app");
     }
 
     #[test]

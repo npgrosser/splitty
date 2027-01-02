@@ -2,6 +2,7 @@
 //! either, so a notice is enough where others would ask first.
 use super::*;
 use crate::workspace::recent::Machine;
+use futures::channel::oneshot;
 use splitty_client_core::document::entries::{split, Action as Arrange, Outcome, Step, MAX_MOVED};
 use splitty_client_core::document::FolderAsk;
 use splitty_client_core::transfers::{reason, Link};
@@ -45,12 +46,35 @@ pub(super) struct Undo {
     /// The explorer that it was done in.
     key: PaneKey,
     machine: Machine,
-    actions: Vec<Arrange>,
+    /// What was done.
+    steps: Arc<[Step]>,
 }
 
-/// What has become of it, in a sentence where that does not show by itself.
-/// The error also says what has happened before.
-pub(in crate::workspace) type Told = Result<Option<String>, String>;
+/// What has become of steps with files.
+#[derive(Clone, Debug, Default)]
+pub(in crate::workspace) struct Ended {
+    pub(in crate::workspace) all: Outcome,
+    /// The code for which the rest was not tried.
+    pub(in crate::workspace) stopped: Option<String>,
+}
+
+impl Ended {
+    fn disconnected() -> Self {
+        Self {
+            stopped: Some("disconnected".into()),
+            ..Self::default()
+        }
+    }
+
+    /// Why not everything has been done. Empty where it has.
+    fn says_why(&self) -> String {
+        let failed = self.all.failed.iter();
+        match &self.stopped {
+            Some(code) => reason(code).to_owned(),
+            None => says_failed(failed.map(|it| (it.path.as_str(), it.code.as_str()))),
+        }
+    }
+}
 
 /// What moves these entries into `directory`.
 pub(in crate::workspace) fn into_folder(entries: &[String], directory: &str) -> Vec<Arrange> {
@@ -61,10 +85,11 @@ pub(in crate::workspace) fn into_folder(entries: &[String], directory: &str) -> 
     parts.collect()
 }
 
-/// What undoes these steps.
+/// What undoes these steps. The last one comes first: a folder can have moved
+/// after something in it.
 fn undo_of(done: &[Step]) -> Vec<Arrange> {
     let mut undo: Vec<Arrange> = Vec::new();
-    for step in done {
+    for step in done.iter().rev() {
         let Some((from, old)) = step.from.as_deref().and_then(split) else {
             continue;
         };
@@ -80,14 +105,15 @@ fn undo_of(done: &[Step]) -> Vec<Arrange> {
         if from == to {
             continue;
         }
+        let entry = format!("{}/{old}", to.trim_end_matches('/'));
         match undo.last_mut() {
             Some(Arrange::Move { entries, directory })
                 if directory == from && entries.len() < MAX_MOVED =>
             {
-                entries.push(step.to.clone());
+                entries.push(entry);
             }
             _ => undo.push(Arrange::Move {
-                entries: vec![step.to.clone()],
+                entries: vec![entry],
                 directory: from.to_owned(),
             }),
         }
@@ -96,7 +122,7 @@ fn undo_of(done: &[Step]) -> Vec<Arrange> {
 }
 
 /// What has happened, for a notice. Nothing where that is in view.
-fn says(done: &[Step]) -> Option<String> {
+pub(in crate::workspace) fn says_moved(done: &[Step]) -> Option<String> {
     let first = done.first()?;
     let (from, old) = split(first.from.as_deref()?)?;
     let (to, name) = split(&first.to)?;
@@ -108,7 +134,11 @@ fn says(done: &[Step]) -> Option<String> {
         ));
     }
     let what = count(done.iter().map(|step| step.to.as_str()), "items");
-    Some(format!("Moved {what} to {}", name_of(to)))
+    let is_there = |step: &Step| split(&step.to).is_some_and(|(folder, _)| folder == to);
+    Some(match done.iter().all(is_there) {
+        true => format!("Moved {what} to {}", name_of(to)),
+        false => format!("Moved {what}"),
+    })
 }
 
 /// Which entries stayed where they were, and why.
@@ -191,13 +221,13 @@ impl Workspace {
     }
 
     /// Carry out `actions` one after the other, and say what has become of it.
-    /// Whoever waits for the end hears the same.
+    /// Whoever waits for the end hears the same. It comes also without them.
     pub(super) fn arrange(
         &mut self,
         key: &PaneKey,
         actions: Vec<Arrange>,
         cx: &mut Context<Self>,
-    ) -> Task<Told> {
+    ) -> Task<Ended> {
         let failure = match actions.as_slice() {
             [Arrange::Rename { .. }] => "The new name was not taken",
             [Arrange::CreateFolder { .. }] => "The folder was not made",
@@ -214,60 +244,53 @@ impl Workspace {
         failure: &'static str,
         undone: Option<Undo>,
         cx: &mut Context<Self>,
-    ) -> Task<Told> {
+    ) -> Task<Ended> {
         let Some((at, link)) = self.arranges_at(key).zip(self.folder_link(key, cx)) else {
-            return Task::ready(Err(reason("disconnected").into()));
+            return Task::ready(Ended::disconnected());
         };
+        let (ends, end) = oneshot::channel();
         cx.spawn(async move |this, cx| {
-            let mut all = Outcome::default();
-            let mut stopped = None;
+            let mut ended = Ended::default();
             for action in actions {
                 match link.arrange(action).await {
                     Ok(outcome) => {
-                        all.done.extend(outcome.done);
-                        all.failed.extend(outcome.failed);
+                        ended.all.done.extend(outcome.done);
+                        ended.all.failed.extend(outcome.failed);
                     }
                     Err(code) => {
-                        stopped = Some(code);
+                        ended.stopped = Some(code);
                         break;
                     }
                 }
             }
-            let told = this.update(cx, |this, cx| {
-                if all.done.is_empty() {
+            let _ = this.update(cx, |this, cx| {
+                if ended.all.done.is_empty() {
                     // It can still be taken back once nothing is in the way.
                     this.explorers.undo = this.explorers.undo.take().or(undone);
                 }
-                this.arranged(&at, &all.done, cx);
-                let failed = all
-                    .failed
-                    .iter()
-                    .map(|it| (it.path.as_str(), it.code.as_str()));
-                let why = match stopped {
-                    Some(code) => reason(&code).to_owned(),
-                    None => says_failed(failed),
-                };
-                let done = says(&all.done);
-                if why.is_empty() {
-                    return Ok(done);
+                this.arranged(&at, &ended.all.done, cx);
+                let why = ended.says_why();
+                if !why.is_empty() {
+                    this.note_unmoved(at.source, failure, why, cx);
                 }
-                this.note_unmoved(at.source, failure, why.clone(), cx);
-                Err([done, Some(why)]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(". "))
             });
-            told.unwrap_or_else(|_| Err(reason("disconnected").into()))
+            let _ = ends.send(ended);
         })
+        .detach();
+        cx.spawn(async move |_, _| end.await.unwrap_or_else(|_| Ended::disconnected()))
     }
 
-    /// Take the last move or new name back. Where its explorer has gone, another
-    /// one of the same machine will do. The error is for the user.
-    pub(in crate::workspace) fn undo_move(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Result<Task<Told>, &'static str> {
+    /// What `undo_move` takes back, and where that has happened.
+    pub(in crate::workspace) fn last_move(&self) -> Option<(&Machine, &Arc<[Step]>)> {
+        let undo = self.explorers.undo.as_ref()?;
+        Some((&undo.machine, &undo.steps))
+    }
+
+    /// The explorer that takes the last move or new name back: its own, or
+    /// another one of the same machine where that has gone. It does not have to
+    /// be in view, since the notice about it is there for the whole window. The
+    /// error is for the user.
+    pub(in crate::workspace) fn undoes_in(&self, cx: &App) -> Result<PaneKey, &'static str> {
         let undo = self.explorers.undo.as_ref();
         let undo = undo.ok_or("Nothing was moved or renamed in this window")?;
         let explorers = self.viewers.iter().filter(|(key, entry)| {
@@ -275,30 +298,38 @@ impl Workspace {
                 && self.machine_of(key.source_id()).as_ref() == Some(&undo.machine)
                 && self.folder_link(key, cx).is_some()
         });
-        let key = explorers
-            .map(|(key, _)| key)
-            .min_by_key(|key| **key != undo.key)
-            .cloned();
-        let key = key.ok_or("Open the folder again to undo this")?;
+        let is_other = |key: &&PaneKey| (**key != undo.key, self.folder_owner(key).is_none());
+        let key = explorers.map(|(key, _)| key).min_by_key(is_other);
+        key.cloned().ok_or("Open the folder again to undo this")
+    }
+
+    /// Take the last move or new name back. The error is for the user.
+    pub(in crate::workspace) fn undo_move(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Ended>, &'static str> {
+        let key = self.undoes_in(cx)?;
         let undo = self.explorers.undo.take().expect("just seen");
         self.forget_arranged(cx);
         let failure = "Not everything was moved back";
-        Ok(self.arrange_all(&key, undo.actions.clone(), failure, Some(undo), cx))
+        Ok(self.arrange_all(&key, undo_of(&undo.steps), failure, Some(undo), cx))
     }
 
     /// These entries are somewhere else by now, or new. What takes that back is
     /// kept.
     pub(super) fn arranged(&mut self, at: &At, done: &[Step], cx: &mut Context<Self>) {
         self.follow_moves(&at.key, done, cx);
-        let actions = undo_of(done);
-        if !actions.is_empty() {
+        // What is new has come from nowhere.
+        let moved = done.iter().filter(|step| step.from.is_some());
+        let steps: Arc<[Step]> = moved.cloned().collect();
+        if !steps.is_empty() {
             self.explorers.undo = Some(Undo {
                 key: at.key.clone(),
                 machine: at.machine.clone(),
-                actions,
+                steps,
             });
         }
-        self.note_arranged(at.source, says(done), cx);
+        self.note_arranged(at.source, says_moved(done), cx);
     }
 
     /// The explorers of the machine that `key` shows, with this one.
@@ -363,7 +394,7 @@ impl Folder {
 
 #[cfg(test)]
 mod tests {
-    use super::{followed, says, says_failed, undo_of, Arrange, Step};
+    use super::{followed, says_failed, says_moved, undo_of, Arrange, Step};
 
     fn step(from: &str, to: &str) -> Step {
         Step {
@@ -384,13 +415,20 @@ mod tests {
             directory: directory.to_owned(),
         };
         let undo = [
-            back(&["/w/docs/a", "/w/docs/b"], "/w"),
             back(&["/w/docs/c"], "/"),
+            back(&["/w/docs/b", "/w/docs/a"], "/w"),
         ];
         assert_eq!(undo_of(&moved), undo);
+        // The folder has to be there again for what was in it.
+        let both = [step("/w/src/a", "/w/old/a"), step("/w/src", "/w/old/src")];
+        let undo = [back(&["/w/old/src"], "/w"), back(&["/w/old/a"], "/w/src")];
+        assert_eq!(undo_of(&both), undo);
+        let says = |done: &[Step]| says_moved(done);
         assert_eq!(says(&moved).as_deref(), Some("Moved 3 items to docs"));
         assert_eq!(says(&moved[..1]).as_deref(), Some("Moved a to docs"));
         assert_eq!(says(&[step("/w/a", "/a")]).as_deref(), Some("Moved a to /"));
+        let apart = [step("/w/a", "/x/a"), step("/w/b", "/y/b")];
+        assert_eq!(says(&apart).as_deref(), Some("Moved 2 items"));
 
         let renamed = [step("/w/a", "/w/b")];
         let name = Arrange::Rename {

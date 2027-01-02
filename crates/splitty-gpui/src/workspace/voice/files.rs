@@ -2,19 +2,13 @@
 //! does: that shows what happens, never replaces anything, and can take it back.
 use super::acts::{CameTo, Done, GONE};
 use super::*;
-use crate::workspace::viewer::{into_folder, Told};
-use splitty_client_core::assistant::Files;
+use crate::workspace::viewer::{into_folder, Ended};
+use splitty_client_core::assistant::{became, Files, Those};
 use splitty_client_core::document::entries::{split, Action as Arrange};
-use splitty_client_core::external_links::path_from;
 use splitty_client_core::workspace::PaneKey;
 
 /// Splitty says itself how it goes, and where the files are in the end.
 const LOADS: &str = "It has begun. The user sees when it is done.";
-
-/// What a call names, from the folder that the explorer shows.
-fn located(path: &str, folder: &str) -> Result<String, String> {
-    path_from(path, folder).ok_or_else(|| format!("{path} does not work there as a path"))
-}
 
 /// The folder that all of these are in, and their names.
 fn of_one_folder(paths: &[String]) -> Result<(String, Vec<String>), &'static str> {
@@ -31,10 +25,10 @@ fn of_one_folder(paths: &[String]) -> Result<(String, Vec<String>), &'static str
 }
 
 /// The model hears what has become of it.
-pub(super) fn told(ends: Task<Told>, cx: &Context<Workspace>) -> Done {
+pub(super) fn told(ends: Task<Ended>, cx: &Context<Workspace>) -> Done {
     Done::Later(cx.spawn(async move |_, _| {
-        let text = ends.await?;
-        let text = text.unwrap_or_else(|| "It is there.".into());
+        let ended = ends.await;
+        let text = became(&ended.all, ended.stopped.as_deref())?;
         Ok((text.into(), CameTo::Success))
     }))
 }
@@ -44,56 +38,17 @@ impl Workspace {
         &mut self,
         pane: &PaneKey,
         what: &Files,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Done, String> {
-        let folder = self.folder_path(pane).ok_or(GONE)?.to_owned();
-        let at = |path: &str| located(path, &folder);
-        // Without any it is what the user has chosen.
-        let those = |this: &Self, paths: &[String]| -> Result<Vec<String>, String> {
-            let chosen = this.chosen_entries(pane);
-            let named = paths.iter().map(String::as_str);
-            let paths: Vec<_> = match paths.is_empty() {
-                true => chosen,
-                false => named.collect(),
-            };
-            match paths.is_empty() {
-                true => Err("Nothing is chosen there".into()),
-                false => paths.into_iter().map(at).collect(),
-            }
-        };
         let arrange = match what {
-            Files::Download(paths) if paths.is_empty() => {
-                self.download_chosen(pane, window, cx)?;
-                return Ok(Done::Now(LOADS.into()));
-            }
-            Files::Download(paths) => {
-                let (directory, names) = of_one_folder(&those(self, paths)?)?;
-                let begins = self.download_named(pane, directory, names, cx);
-                return Ok(Done::Later(cx.spawn(async move |_, _| {
-                    begins.await?;
-                    Ok((LOADS.to_owned().into(), CameTo::Success))
-                })));
-            }
-            Files::Move {
-                paths,
-                folder: into,
-            } => {
-                let into = at(into)?;
-                let mut entries = those(self, paths)?;
-                entries.retain(|path| split(path).is_none_or(|(folder, _)| folder != into));
-                if entries.is_empty() {
-                    return Err("They are in that folder already".into());
-                }
-                into_folder(&entries, &into)
-            }
+            Files::Download(those) => return self.saves_files_of(pane, those, cx),
+            Files::Move { those, folder } => into_folder(&those.paths, folder),
             Files::Rename { path, name } => vec![Arrange::Rename {
-                path: at(path)?,
+                path: path.clone(),
                 name: name.clone(),
             }],
             Files::NewFolder(path) => {
-                let path = at(path)?;
-                let (directory, name) = split(&path).ok_or("That is no name for a folder")?;
+                let (directory, name) = split(path).ok_or("That is no name for a folder")?;
                 vec![Arrange::CreateFolder {
                     directory: directory.to_owned(),
                     name: name.to_owned(),
@@ -103,6 +58,26 @@ impl Workspace {
         };
         let ends = self.arrange_by_path(pane, arrange, cx)?;
         Ok(told(ends, cx))
+    }
+
+    fn saves_files_of(
+        &mut self,
+        pane: &PaneKey,
+        those: &Those,
+        cx: &mut Context<Self>,
+    ) -> Result<Done, String> {
+        // What is chosen in a list of changed files can be in several folders.
+        let shown = self.explorer(pane).ok_or(GONE)?;
+        if those.are_chosen && those.paths == shown.paths() {
+            self.download_chosen(pane, cx)?;
+            return Ok(Done::Now(LOADS.into()));
+        }
+        let (directory, names) = of_one_folder(&those.paths)?;
+        let begins = self.download_named(pane, directory, names, cx);
+        Ok(Done::Later(cx.spawn(async move |_, _| {
+            begins.await?;
+            Ok((LOADS.to_owned().into(), CameTo::Success))
+        })))
     }
 }
 

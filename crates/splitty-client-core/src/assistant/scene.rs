@@ -1,8 +1,9 @@
 //! What the assistant knows of a window: the list of screens, panes and hosts
 //! that the model gets.
-use super::Target;
+use super::{Explorer, LastMove, Target};
 use crate::settings::SettingsField;
 use crate::workspace::{PaneKey, ScreenKey};
+use splitty_core::mux::is_invisible;
 
 /// Titles come from programs.
 const MAX_TITLE: usize = 80;
@@ -31,6 +32,8 @@ pub struct Scene {
     pub settings: Vec<(SettingsField, String)>,
     /// Where the user was before the last action went somewhere else.
     pub back: Option<ScreenKey>,
+    /// What a command of the user would take back. The model is not told of it.
+    pub last_move: Option<LastMove>,
 }
 
 /// A saved layout.
@@ -96,15 +99,7 @@ pub enum Content {
         state: Option<String>,
     },
     /// A folder, and what the user can do with the files in it.
-    Explorer {
-        directory: String,
-        /// The first ones of those that the user has chosen there, and how many
-        /// there are besides.
-        chosen: Vec<String>,
-        more: usize,
-        /// It lists only what Git knows as changed, at any depth.
-        only_changed: bool,
-    },
+    Explorer(Explorer),
     Document {
         title: String,
     },
@@ -160,6 +155,28 @@ impl Ids {
     }
 }
 
+/// Text from elsewhere as data: in quotes, in one line, and so that JSON reads
+/// back what it was. Two names that are different never look the same.
+pub fn exact(text: &str) -> String {
+    let is_odd = |ch: char| {
+        let is_blank = ch.is_whitespace() && ch != ' ';
+        is_blank || ch.is_control() || is_invisible(ch)
+    };
+    let mut line = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' | '\\' => line.extend(['\\', ch]),
+            ch if is_odd(ch) => {
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    line += &format!("\\u{unit:04x}");
+                }
+            }
+            ch => line.push(ch),
+        }
+    }
+    line + "\""
+}
+
 /// Text of a program or a user in one line, in quotes of its own.
 pub(super) fn quoted(text: &str) -> String {
     shortened(text, MAX_TITLE)
@@ -178,6 +195,29 @@ fn shortened(text: &str, most: usize) -> String {
 }
 
 impl Scene {
+    /// What the file explorers show.
+    pub fn explorers(&self) -> Vec<(PaneKey, Explorer)> {
+        let panes = self.screens.iter().flat_map(|screen| &screen.panes);
+        let explorers = panes.filter_map(|pane| match &pane.content {
+            Content::Explorer(explorer) => Some((pane.key.clone(), explorer.clone())),
+            _ => None,
+        });
+        explorers.collect()
+    }
+
+    /// The same window with what the file explorers showed when the model was
+    /// told of them, for a call that it has made since.
+    pub fn with_explorers(mut self, known: &[(PaneKey, Explorer)]) -> Self {
+        let panes = self.screens.iter_mut().flat_map(|screen| &mut screen.panes);
+        for pane in panes {
+            let known = known.iter().find(|(key, _)| *key == pane.key);
+            if let (Content::Explorer(now), Some((_, known))) = (&mut pane.content, known) {
+                *now = known.clone();
+            }
+        }
+        self
+    }
+
     /// The list that the model gets.
     pub fn facts(&self, ids: &mut Ids) -> Vec<Fact> {
         let mut facts = Vec::new();
@@ -335,9 +375,10 @@ impl Scene {
             Content::Terminal { title, .. } => {
                 (title.is_none().then_some("Terminal"), title.as_deref())
             }
-            Content::Explorer { directory, .. } => {
+            Content::Explorer(explorer) => {
+                let directory = explorer.directory.as_str();
                 let folder = directory.rsplit('/').find(|part| !part.is_empty());
-                (Some("File Explorer"), folder.or(Some(directory.as_str())))
+                (Some("File Explorer"), folder.or(Some(directory)))
             }
             Content::Document { title } => (None, Some(title.as_str())),
         };
@@ -355,7 +396,7 @@ impl Scene {
             Some(Content::Terminal { title, .. }) => {
                 title.clone().unwrap_or_else(|| "the terminal".into())
             }
-            Some(Content::Explorer { .. }) => "the file explorer".into(),
+            Some(Content::Explorer(_)) => "the file explorer".into(),
             Some(Content::Document { title }) => title.clone(),
             None => "a pane that is gone".into(),
         }
@@ -376,7 +417,7 @@ impl Scene {
         };
         let title = match &pane.content {
             Content::Agent { title, .. } => title.as_deref(),
-            Content::Terminal { .. } | Content::Explorer { .. } | Content::Document { .. } => None,
+            Content::Terminal { .. } | Content::Explorer(_) | Content::Document { .. } => None,
         };
         let host = screen.host.as_deref().unwrap_or("this computer");
         let mut parts: Vec<_> = title
@@ -438,21 +479,7 @@ impl Content {
                 });
                 parts.extend(state.clone());
             }
-            Self::Explorer {
-                directory,
-                chosen,
-                more,
-                only_changed,
-            } => {
-                parts.push(format!("file explorer {}", folder(directory)));
-                parts.extend(only_changed.then(|| "lists only changed files".into()));
-                if !chosen.is_empty() {
-                    let names: Vec<_> = chosen.iter().map(|name| one_path(name)).collect();
-                    let more = (*more > 0).then(|| format!(" and {more} more"));
-                    let more = more.unwrap_or_default();
-                    parts.push(format!("the user has chosen {}{more}", names.join(" ")));
-                }
-            }
+            Self::Explorer(explorer) => parts.push(explorer.describe()),
             Self::Document { title } => parts.push(format!("document {}", quoted(title))),
         }
         parts.join(", ")

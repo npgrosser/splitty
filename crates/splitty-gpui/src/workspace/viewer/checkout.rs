@@ -18,11 +18,19 @@ pub(in crate::workspace) enum Start {
     Worktree(String),
 }
 
-/// The branches and worktrees to choose from, for a pane.
-pub(in crate::workspace) struct Starts {
+/// What a list of branches was asked for. They mean something only there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workspace) struct Asked {
     key: PaneKey,
     /// The connection that was asked.
     source: SourceToken,
+    directory: String,
+    shows: Shows,
+}
+
+/// The branches and worktrees to choose from, for a pane.
+pub(in crate::workspace) struct Starts {
+    asked: Asked,
     /// The branch that is checked out, where the pane knows it. It is nothing to
     /// compare with.
     branch: Option<String>,
@@ -48,7 +56,7 @@ impl Starts {
         let Some(Ok(found)) = &self.found else {
             return Vec::new();
         };
-        let start = |start| PaletteCommand::Start(self.key.clone(), self.source, start);
+        let start = |start| PaletteCommand::Start(self.asked.clone(), start);
         let worktrees = found.worktrees.iter().map(|worktree| PaletteEntry {
             label: worktree
                 .branch
@@ -462,29 +470,48 @@ impl Workspace {
     }
 
     /// Has a pane compare with what was chosen in the list. Branches and folders
-    /// of an earlier connection can be others by now.
+    /// of an earlier connection or of another repository can be others.
     pub(in crate::workspace) fn start_chosen(
         &mut self,
-        key: &PaneKey,
-        source: SourceToken,
+        asked: &Asked,
         start: Start,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .comparable(key, cx)
-            .is_some_and(|it| it.source == source)
-        {
-            return self.start_at(key, start, cx);
+        let compared = self.comparable(&asked.key, cx);
+        let why = match &compared {
+            Some(now) if now.source != asked.source => "The connection has changed",
+            // A shell can have gone elsewhere since. What it was in then counts.
+            Some(now) if now.shows == Shows::Another && asked.shows == Shows::Another => "",
+            Some(now) if (now.shows, &now.directory) == (asked.shows, &asked.directory) => "",
+            Some(_) => "The folder has changed",
+            None => "The connection has changed",
+        };
+        match compared.filter(|_| why.is_empty()) {
+            Some(mut compared) => {
+                compared.directory = asked.directory.clone();
+                self.start_from(&asked.key, compared, start, cx);
+            }
+            None => {
+                self.status = format!("{why}; open the list again");
+                cx.notify();
+            }
         }
-        self.status = "The connection has changed; open the list again".into();
-        cx.notify();
     }
 
     /// Has a pane compare with something else.
     fn start_at(&mut self, key: &PaneKey, start: Start, cx: &mut Context<Self>) {
-        let Some(compared) = self.comparable(key, cx) else {
-            return;
-        };
+        if let Some(compared) = self.comparable(key, cx) {
+            self.start_from(key, compared, start, cx);
+        }
+    }
+
+    fn start_from(
+        &mut self,
+        key: &PaneKey,
+        compared: Compared,
+        start: Start,
+        cx: &mut Context<Self>,
+    ) {
         let (screen, pane) = (compared.screen, key.pane_id().to_owned());
         let (directory, base) = match (start, compared.shows) {
             (Start::Branch(base), Shows::Review) => {
@@ -550,7 +577,7 @@ impl Workspace {
         };
         let (reply, mut answer) = mpsc::channel(1);
         let question = CheckoutQuestion::Choices {
-            directory: compared.directory,
+            directory: compared.directory.clone(),
             reply,
         };
         let waiting = cx.spawn(async move |this, cx| {
@@ -564,8 +591,12 @@ impl Workspace {
             });
         });
         let starts = Starts {
-            key: key.clone(),
-            source: compared.source,
+            asked: Asked {
+                key: key.clone(),
+                source: compared.source,
+                directory: compared.directory,
+                shows: compared.shows,
+            },
             branch: compared.standing.and_then(|standing| standing.branch),
             found: None,
             _answer: waiting,

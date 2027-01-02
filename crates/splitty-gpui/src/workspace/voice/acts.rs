@@ -9,7 +9,7 @@ use crate::terminal::Progress;
 use crate::voice::Voice;
 use crate::workspace::agent::{Addressee, Letter};
 use splitty_client_core::assistant::{
-    is_same, Action, Beside, Link, Outcome, Scene, Shot, Stage, Stroke, Target, CHANGED,
+    is_same, Action, Beside, LastMove, Link, Outcome, Scene, Shot, Stage, Stroke, Target, CHANGED,
     NO_PROGRAM, PICTURED, UNSEEN, UNSTEADY,
 };
 use splitty_client_core::keymap::Category;
@@ -111,6 +111,8 @@ pub(super) enum Ground {
     Shown(String),
     /// The pane that the user is in, for a command that is about that one.
     Focus(Option<PaneKey>),
+    /// What was moved last, for the command that takes it back.
+    Moved(Option<LastMove>),
 }
 
 impl Ground {
@@ -118,6 +120,7 @@ impl Ground {
         match (self, now) {
             (Self::Shown(before), Self::Shown(now)) => is_still(before, now),
             (Self::Focus(before), Self::Focus(now)) => before == now,
+            (Self::Moved(before), Self::Moved(now)) => before == now,
             _ => false,
         }
     }
@@ -126,7 +129,7 @@ impl Ground {
     pub(super) fn text(&self) -> Option<&str> {
         match self {
             Self::Shown(text) => Some(text),
-            Self::Focus(_) => None,
+            Self::Focus(_) | Self::Moved(_) => None,
         }
     }
 }
@@ -867,7 +870,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let Some(place) = action.place().filter(|place| !self.is_shown(place)) else {
+        let place = match action {
+            Action::Run(KeyCommand::UndoMove) => self.undoes_in(cx).ok().map(Target::Pane),
+            action => action.place(),
+        };
+        let Some(place) = place.filter(|place| !self.is_shown(place)) else {
             return Ok(true);
         };
         if was_there {
@@ -1141,6 +1148,9 @@ impl Workspace {
     /// What decides what this does now. None where nothing but itself does.
     pub(super) fn ground_of(&self, action: &Action, cx: &mut App) -> Option<Ground> {
         let scene = self.voice_scene(cx);
+        if *action == Action::Run(KeyCommand::UndoMove) {
+            return Some(Ground::Moved(scene.last_move));
+        }
         if action.needs_focus() {
             let focused = scene.focused().map(|pane| pane.key.clone());
             return Some(Ground::Focus(focused));
@@ -1314,9 +1324,9 @@ impl Workspace {
                 self.arrange_screen(screen, before.clone(), cx)
             }
             Action::View { pane, what } => self.view_beside(pane, what, cx),
-            Action::Files { pane, what } => {
+            Action::Files { pane, what, .. } => {
                 self.mark(Target::Pane(pane.clone()), cx);
-                self.with_files(pane, what, window, cx)
+                self.with_files(pane, what, cx)
             }
             Action::Note { pane, text } => {
                 self.mark(Target::Pane(pane.clone()), cx);

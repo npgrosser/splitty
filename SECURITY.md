@@ -234,7 +234,8 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   gives skills to windows on this computer, and not to the control socket, grants
   or relays. What a skill leads to passes the same gate. The assistant writes one
   only after the user has had its whole text in view, and a command that names the
-  folder and does more than read waits for them. A program with
+  folder and does more than read waits for them, as does a file that would be moved
+  into it or out of it. A program with
   the rights of the user can write one as well, as it can change any other file of
   theirs. What a tool shows, such as a mail, can mislead the assistant like any
   text in a terminal. *Ask every time* in the settings leaves every decision to
