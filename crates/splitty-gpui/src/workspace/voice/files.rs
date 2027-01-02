@@ -5,6 +5,7 @@ use super::*;
 use crate::workspace::viewer::{into_folder, Ended};
 use splitty_client_core::assistant::{became, Explorer, Files, Those};
 use splitty_client_core::document::entries::{split, Action as Arrange};
+use splitty_client_core::external_links::UserHome;
 use splitty_client_core::workspace::PaneKey;
 
 /// Splitty says itself how it goes, and where the files are in the end.
@@ -55,10 +56,10 @@ fn of_one_folder(paths: &[String]) -> Result<(String, Vec<String>), &'static str
 }
 
 /// The model hears what has become of it. It knows `home` as `~` there.
-pub(super) fn told(ends: Task<Ended>, home: Option<String>, cx: &Context<Workspace>) -> Done {
+pub(super) fn told(ends: Task<Ended>, home: UserHome, cx: &Context<Workspace>) -> Done {
     Done::Later(cx.spawn(async move |_, _| {
         let ended = ends.await;
-        let text = became(&ended.all, ended.stopped.as_deref(), home.as_deref())?;
+        let text = became(&ended.all, ended.stopped.as_deref(), &home)?;
         Ok((text.into(), CameTo::Success))
     }))
 }
@@ -68,7 +69,7 @@ impl Workspace {
         &mut self,
         pane: &PaneKey,
         what: &Files,
-        home: Option<String>,
+        home: UserHome,
         cx: &mut Context<Self>,
     ) -> Result<Done, String> {
         let arrange = match what {
@@ -98,7 +99,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Done, String> {
         // What is chosen in a list of changed files can be in several folders.
-        let shown = self.explorer(pane, None).ok_or(GONE)?;
+        let shown = self.explorer(pane).ok_or(GONE)?;
         if those.are_chosen && those.paths == shown.paths() {
             self.download_chosen(pane, cx)?;
             return Ok(Done::Now(LOADS.into()));
@@ -114,7 +115,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{of_one_folder, Explorer, Shown, MOST_SHOWN};
+    use super::{of_one_folder, Explorer, Shown, UserHome, MOST_SHOWN};
     use splitty_client_core::workspace::SourceWorkspace;
     use uuid::Uuid;
 
@@ -124,7 +125,7 @@ mod tests {
         let at = |n: usize| {
             let explorer = Explorer {
                 directory: format!("/srv/{n}"),
-                home: None,
+                home: UserHome::default(),
                 chosen: Vec::new(),
                 only_changed: false,
             };

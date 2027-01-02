@@ -5473,7 +5473,7 @@ fn skills(all: &[(&str, &str, &str)]) -> TemplateApiOutcome {
     };
     TemplateApiOutcome::Skills(Arc::new(Skills {
         folder: "/home/me/skills".into(),
-        real: None,
+        ways: Vec::new(),
         skills: all.iter().map(skill).collect(),
         problems: Vec::new(),
     }))

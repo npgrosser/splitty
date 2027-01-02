@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use splitty_core::ids::*;
 use splitty_core::mux::effect_runner::{EffectRunner, EnvContext};
-use splitty_core::mux::{Effect, MuxError, Op, ScreenOp, Store};
+use splitty_core::mux::{viewer_path_is_valid, Effect, MuxError, Op, ScreenOp, Store};
 use splitty_core::protocol::session::SessionMessage;
 use splitty_core::protocol::ServerEvent;
 
@@ -55,6 +55,17 @@ struct MuxResyncMsg {
     screen_id: String,
 }
 
+/// Each path of the home of the user here, the last one without links: that is
+/// what a shell in it has as its working directory.
+fn home_paths() -> Vec<String> {
+    let home = dirs::home_dir();
+    let ways = home
+        .iter()
+        .flat_map(|home| splitty_core::config::ways_to(home));
+    let ways = ways.filter_map(|way| way.into_os_string().into_string().ok());
+    ways.filter(|way| viewer_path_is_valid(way)).collect()
+}
+
 impl MuxHandler {
     #[expect(
         clippy::too_many_arguments,
@@ -94,11 +105,18 @@ impl MuxHandler {
         self
     }
 
-    /// Greet the connection with the capabilities available to it.
+    /// Greet the connection with the capabilities available to it, and with the
+    /// home of the user here.
     pub async fn send_welcome(&self) {
         let mut welcome = ServerEvent::mux_welcome(self.hub_decisions);
-        if self.agents && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
-            if let ServerEvent::MuxWelcome { capabilities, .. } = &mut welcome {
+        if let ServerEvent::MuxWelcome {
+            capabilities,
+            home_paths: home,
+            ..
+        } = &mut welcome
+        {
+            *home = home_paths();
+            if self.agents && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
                 capabilities.push("agent-tabs-v1".into());
                 for cli in splitty_core::mux::effect_runner::installed_agents() {
                     capabilities.push(format!("agent-tab-{}-v1", cli.id()));

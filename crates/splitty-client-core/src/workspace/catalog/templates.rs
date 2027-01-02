@@ -207,6 +207,16 @@ impl SourceWorkspace {
     pub(crate) fn set_capabilities(&mut self, capabilities: Vec<String>) {
         self.capabilities = capabilities;
     }
+
+    /// Each path of the home of the user there, the last one without links.
+    /// Empty where the service names none.
+    pub fn home_paths(&self) -> &[String] {
+        &self.home_paths
+    }
+
+    pub(crate) fn set_home_paths(&mut self, paths: Vec<String>) {
+        self.home_paths = paths;
+    }
     pub(crate) fn set_ranges_supported(&mut self, value: bool) {
         self.ranges_supported = value;
     }

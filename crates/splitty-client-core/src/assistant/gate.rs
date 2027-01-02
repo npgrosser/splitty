@@ -1285,7 +1285,7 @@ impl Action {
                 }
                 View::Page(page) => format!("open the web page {}", page.as_str()),
             },
-            Self::Files { home, what, .. } => what.label(home.as_deref()),
+            Self::Files { home, what, .. } => what.label(home),
             Self::Note { text, .. } => format!("write this into the scratchpad: \"{text}\""),
             Self::Search(question) => format!("look this up on the web: \"{question}\""),
             Self::Skill(name) => format!("read the skill {name}"),

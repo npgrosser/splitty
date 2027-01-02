@@ -9,10 +9,12 @@ use splitty_client_core::document::entries::{split, Action as Arrange, Outcome a
 use splitty_client_core::document::folders::{Entry, Kind, Listing};
 use splitty_client_core::document::tree::Tree;
 use splitty_client_core::document::{FolderAnswer, FolderAsk};
+use splitty_client_core::external_links::UserHome;
 use splitty_client_core::native_workspace::{
     CheckoutQuestion, Choices, FolderData, ViewerContent, ViewerUpdate, Worktree,
 };
 use splitty_client_core::workspace::PaneKey;
+use splitty_voice::testing::Session;
 
 /// A computer with the folder `/srv/shop`: the terminal `p0` works there, and
 /// the explorer `p1` beside it shows it.
@@ -40,6 +42,7 @@ fn with_shop(window: &mut VisualTestContext, view: Entity<Workspace>, run: impl 
         capability::BRANCH_CHANGES,
     ];
     model.ui_test_capabilities(source, &all);
+    model.ui_test_home(source, &["/home/me"]);
     let receiver = setup(window, &view, model);
     let mut shop = Shop {
         window,
@@ -225,7 +228,6 @@ impl Shop<'_> {
                     let listing = Listing {
                         entries: all.map(entry).into(),
                         incomplete: false,
-                        home: Some("/home/me".into()),
                     };
                     let listing = FolderData::Listing(listing.into());
                     let (id, result) = (read.id, Ok(listing));
@@ -317,6 +319,32 @@ impl Shop<'_> {
     }
 }
 
+/// What has become of these calls, which are in their order, and what else the
+/// model has heard by then.
+/// It goes on without one that takes longer, and hears of that later.
+async fn became<const N: usize>(mind: &mut Session, calls: [&str; N]) -> ([String; N], String) {
+    let is_open = |end: &String| end.contains("Still under way.");
+    let mut heard = told(&mind.asked().await);
+    let mut ends = calls.map(|call| {
+        let is_its = |it: &String| it.starts_with(&format!("{call}: "));
+        let at = heard.iter().position(is_its);
+        heard.remove(at.unwrap_or_else(|| panic!("nothing of {call}: {heard:?}")))
+    });
+    while ends.iter().any(is_open) {
+        mind.respond("later", []).await;
+        for news in told(&mind.asked().await) {
+            let late = news.split_once("What became of `");
+            let late = late.and_then(|(_, it)| it.split_once("`: "));
+            // They are carried out one after the other.
+            match (late, ends.iter().position(is_open)) {
+                (Some((_, end)), Some(at)) => ends[at] = format!("{}: {end}", calls[at]),
+                _ => heard.push(news),
+            }
+        }
+    }
+    (ends, heard.join("\n"))
+}
+
 /// assistant, A Fixed Set Of Actions (Files that the user names, Files that the
 /// user has chosen, Compare with a branch): all of it goes through the explorer,
 /// and what it cannot do is told.
@@ -351,13 +379,13 @@ fn it_works_with_files_in_an_explorer() {
                 "{question}"
             );
         }
-        let results = told(&mind.asked().await);
+        let (ends, _) = became(&mut mind, ["c1", "c2", "c3"]).await;
         let expected = [
             "c1: \"/srv/shop/docs\" is there now",
             "c2: \"/srv/shop/a.md\" is now \"/srv/shop/docs/a.md\"",
             "c3: \"/srv/shop/docs/a.md\" is now \"/srv/shop/docs/b.md\"",
         ];
-        assert_eq!(results[..3], expected);
+        assert_eq!(ends, expected);
 
         let undo = step("c4", "command", json!({"name": "Undo Move or Rename"}));
         let load = |id, paths: &[&str]| step(id, "download", json!({"pane": "p2", "paths": paths}));
@@ -368,14 +396,10 @@ fn it_works_with_files_in_an_explorer() {
             let question = mind.judged(&harmless()).await;
             assert!(question.contains(what), "{question}");
         }
-        let results = told(&mind.asked().await);
-        let undone = "c4: \"/srv/shop/docs/b.md\" is now \"/srv/shop/docs/a.md\"";
-        assert_eq!(results[0], undone);
-        assert!(
-            results[1].starts_with("c5: It has begun."),
-            "{}",
-            results[1]
-        );
+        let ([undone, begun], _) = became(&mut mind, ["c4", "c5"]).await;
+        let back = "c4: \"/srv/shop/docs/b.md\" is now \"/srv/shop/docs/a.md\"";
+        assert_eq!(undone, back);
+        assert!(begun.starts_with("c5: It has begun."), "{begun}");
 
         let compare = |id, pane: &str, against: &str| {
             let view = json!({"pane": pane, "what": "changes", "against": against});
@@ -391,19 +415,17 @@ fn it_works_with_files_in_an_explorer() {
         ];
         mind.respond("r3", calls).await;
         mind.judged(&harmless()).await;
-        let results = told(&mind.asked().await);
-        let gone = "c6: Problem: \"gone\" is not in the list of that folder";
-        assert_eq!(results[0], gone);
-        for (at, id) in [(1, "c7"), (2, "c8"), (3, "c9"), (5, "c11")] {
-            assert_eq!(results[at], format!("{id}: It is there."));
-        }
-        let unknown = &results[4];
+        let calls = ["c6", "c7", "c8", "c9", "c10", "c11"];
+        let ([gone, export, next, last, unknown, src], list) = became(&mut mind, calls).await;
+        let is_gone = "c6: Problem: \"gone\" is not in the list of that folder";
+        assert_eq!(gone, is_gone);
+        let is_there = ["c7", "c8", "c9", "c11"].map(|call| format!("{call}: It is there."));
+        assert_eq!([export, next, last, src], is_there);
         assert!(
             unknown.contains("\"main\", \"fix/export\". Other worktrees: \"next\""),
             "{unknown}"
         );
         // It knows what has opened, and can go on in it.
-        let list = results[6..].join("\n");
         assert!(
             list.contains("file explorer in \"/srv/shop/src\" (visible"),
             "{list}"
@@ -624,12 +646,12 @@ fn a_path_means_the_same_in_every_explorer() {
             let what = format!("rename \\\"{path}\\\" to \\\"b.md\\\"");
             assert!(question.contains(&what), "{question}");
         }
-        let results = told(&mind.asked().await);
+        let (ends, _) = became(&mut mind, ["c1", "c2"]).await;
         let expected = [
             "c1: \"/home/you/app/a.md\" is now \"/home/you/app/b.md\"",
             "c2: \"~/a.md\" is now \"~/b.md\"",
         ];
-        assert_eq!(results[..2], expected);
+        assert_eq!(ends, expected);
         tells.send(()).unwrap();
         has_opened.recv().await.unwrap();
         let view = json!({"pane": "p2", "what": "~/docs"});
@@ -693,7 +715,7 @@ fn it_leaves_what_is_too_much_to_the_user() {
             });
             ends.unwrap().detach();
             shop.comes("the move", |shop| {
-                let moved = shop.updates(|w| w.last_move().map(|(_, steps)| steps.len()));
+                let moved = shop.updates(|w| w.last_move().map(|(.., steps)| steps.len()));
                 moved.filter(|steps| *steps == all.len())
             });
             let did = shop.did.len();
@@ -715,7 +737,7 @@ fn a_yes_to_take_back_holds_on_one_computer() {
         };
         let last = LastMove {
             host: Some("devbox".into()),
-            home: None,
+            home: UserHome::default(),
             steps: [step].into(),
         };
         Ground::Moved(Some((Machine::Host(target.into()), last)))

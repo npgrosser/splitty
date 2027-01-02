@@ -13,7 +13,7 @@ use gpui_kit::component::input::Textarea;
 use splitty_client_core::assistant::{
     exact, is_among, Action, Files, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
 };
-use splitty_client_core::external_links::{from_home, WebUrl};
+use splitty_client_core::external_links::{UserHome, WebUrl};
 use splitty_voice::settings::{Place, Spot};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -2502,12 +2502,12 @@ fn caption(text: String, cx: &App) -> Div {
 
 /// Which file it is, for whoever decides about it. What is in the folder of the
 /// explorer needs only its name.
-fn exactly(path: &str, folder: &str, home: Option<&str>) -> String {
+fn exactly(path: &str, folder: &str, home: &UserHome) -> String {
     let inside = path.strip_prefix(folder.trim_end_matches('/'));
     let inside = inside.and_then(|path| path.strip_prefix('/'));
     match inside.filter(|path| !path.is_empty() && !path.starts_with('~')) {
         Some(path) => exact(path),
-        None => exact(&from_home(path, home)),
+        None => exact(&home.short(path)),
     }
 }
 
@@ -2644,7 +2644,7 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             home,
             what,
         } => {
-            let at = |path: &String| exactly(path, folder, home.as_deref());
+            let at = |path: &String| exactly(path, folder, home);
             let (what, paths) = match what {
                 Files::Download(those) => ("Download?".into(), those.paths.as_slice()),
                 Files::Move { those, folder } => {
@@ -2660,10 +2660,7 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
             let more = (more > 0).then(|| caption(format!("and {more} more")));
             let named: Vec<_> = paths.iter().take(MOST_NAMED).map(at).collect();
             let body = frame().children(named.iter().map(command)).children(more);
-            let place = [
-                scene.place_of(pane),
-                exact(&from_home(folder, home.as_deref())),
-            ];
+            let place = [scene.place_of(pane), exact(&home.short(folder))];
             (what, place.join(" · "), Some(body))
         }
         Action::Run(KeyCommand::UndoMove) => {
@@ -2778,10 +2775,11 @@ fn render_ask(ask: &Ask, scene: &Scene, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::exactly;
+    use super::{exactly, UserHome};
 
     #[test]
     fn a_question_says_exactly_which_file_it_is() {
+        let home = UserHome::new(&["/home/me".into()], None);
         for (path, shown) in [
             ("/home/me/app/docs/a.md", "\"docs/a.md\""),
             ("/home/me/app", "\"~/app\""),
@@ -2794,9 +2792,9 @@ mod tests {
             ("/home/me/app/a\u{202e}gpj.exe", "\"a\\u202egpj.exe\""),
             ("/home/me/app/a.md ", "\"a.md \""),
         ] {
-            let told = exactly(path, "/home/me/app", Some("/home/me"));
+            let told = exactly(path, "/home/me/app", &home);
             assert_eq!(told, shown, "{path:?}");
         }
-        assert_eq!(exactly("/etc", "/", None), "\"etc\"");
+        assert_eq!(exactly("/etc", "/", &home), "\"etc\"");
     }
 }

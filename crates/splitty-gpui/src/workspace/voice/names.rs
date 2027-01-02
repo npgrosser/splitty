@@ -35,17 +35,29 @@ fn machine(target: &str) -> &str {
 }
 
 /// What each host is called: as the user has named it, or else without the
-/// account on it. Where an earlier one has that name, or another one is reached
-/// by it, it is the next of these, and in the end where SSH goes.
+/// account on it. It is the next of these where an earlier one has that name, or
+/// where another one is reached by it. In the end the account tells it from
+/// another one on the same host, and only there. Otherwise a number does.
 fn names_of_their_own(hosts: &[(&str, Option<&str>)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (target, alias) in hosts {
-        let others = hosts.iter().filter(|(other, _)| other != target);
-        let others: Vec<_> = others.map(|(other, _)| hosts::display(other)).collect();
-        let is_free = |name: &String| !names.contains(name) && !others.contains(name);
-        let shorter = alias.iter().copied().chain([machine(target)]);
+        let others = hosts.iter().map(|(other, _)| *other);
+        let others: Vec<_> = others.filter(|other| other != target).collect();
+        let is_free = |name: &String| {
+            let reaches = |other: &&str| hosts::display(other) == *name;
+            !names.contains(name) && !others.iter().any(reaches)
+        };
+        let host = machine(target);
+        let shorter = alias.iter().copied().chain([host]);
         let name = shorter.map(hosts::display).find(is_free);
-        names.push(name.unwrap_or_else(|| hosts::display(target)));
+        let name = name.unwrap_or_else(|| {
+            if others.iter().any(|other| machine(other) == host) {
+                return hosts::display(target);
+            }
+            let numbered = (2..).map(|n| format!("{} ({n})", hosts::display(host)));
+            numbered.into_iter().find(is_free).unwrap_or_default()
+        });
+        names.push(name);
     }
     names
 }
@@ -202,6 +214,8 @@ mod tests {
             // The account is for two on one host only.
             (&[("me@a", Some("b")), ("b", Some("c"))], ["a", "c"]),
             (&[("me@a", Some("x")), ("you@b", Some("x"))], ["x", "b"]),
+            (&[("me@a", Some("b")), ("you@b", None)], ["b", "b (2)"]),
+            (&[("you@b", None), ("me@a", Some("b"))], ["b", "a"]),
         ] {
             assert_eq!(names_of_their_own(hosts), names, "{hosts:?}");
         }

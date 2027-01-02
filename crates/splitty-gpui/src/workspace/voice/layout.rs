@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::hosts::{HostAction, HostGroupTarget};
 use crate::workspace::viewer::{no_branches, Start};
 use splitty_client_core::assistant::{exact, Place, View};
-use splitty_client_core::external_links::{home_of, named_file, path_from, LinkedFile};
+use splitty_client_core::external_links::UserHome;
 use splitty_client_core::native_workspace::{CheckoutQuestion, Choices};
 use splitty_client_core::workspace::diff::LAST_COMMIT;
 use splitty_client_core::workspace::PaneKey;
@@ -18,25 +18,6 @@ const AGAIN: Duration = Duration::from_millis(80);
 const MAX_NAMED: usize = 30;
 const NO_CHANGES: &str = "Nothing has opened. There may be no changes, or no repository of Git";
 
-/// The file or folder on the computer of a pane that works in `folder`. Without
-/// the home of the user there, `~` is the one that this folder is in.
-fn located(path: &str, folder: Option<&str>, home: Option<&str>) -> Option<LinkedFile> {
-    let rest = path.strip_prefix('~');
-    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with('/'));
-    let home = home.or_else(|| home_of(folder?));
-    let whole = rest.zip(home).map(|(rest, home)| format!("{home}{rest}"));
-    let path = whole.as_deref().unwrap_or(path);
-    let path = match path.trim_end_matches('/') {
-        "." => folder?,
-        "" => "/",
-        path => return named_file(path, folder),
-    };
-    Some(LinkedFile {
-        path: path.to_owned(),
-        place: None,
-    })
-}
-
 fn last_part(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -47,7 +28,7 @@ fn last_part(path: &str) -> &str {
 fn start_called(
     name: &str,
     folder: &str,
-    home: Option<&str>,
+    home: &UserHome,
     found: &Choices,
 ) -> Result<Start, String> {
     let branches = || found.branches.iter();
@@ -63,7 +44,7 @@ fn start_called(
     let short: Vec<_> = branches()
         .filter(|it| is_last(it) && !is_copy(it))
         .collect();
-    let path = path_from(name, folder, home);
+    let path = home.whole(name, Some(folder));
     let worktrees = || found.worktrees.iter().map(|worktree| &worktree.path);
     let there: Vec<_> = worktrees()
         .filter(|it| path.as_ref() == Some(it) || is_last(it))
@@ -176,11 +157,9 @@ impl Workspace {
             }
             View::File(_) | View::Entry(_) => {
                 let folder = self.folder_of(pane, cx);
-                let machine = self.machine_of(pane.source_id());
-                let home = machine.and_then(|machine| self.home_on(&machine));
-                let home = home.map(str::to_owned);
+                let home = self.home_at(pane.source_id(), folder.as_deref());
                 let locate = |folder: Option<&str>| match what {
-                    View::File(path) => located(path, folder, home.as_deref()),
+                    View::File(path) => home.file(path, folder),
                     View::Entry(file) => Some(file.clone()),
                     View::Changes { .. } | View::Page(_) => None,
                 };
@@ -216,9 +195,7 @@ impl Workspace {
         if !self.compares_branches(pane) {
             return Err("The Splitty on that computer is too old for this".into());
         }
-        let machine = self.machine_of(pane.source_id());
-        let home = machine.and_then(|machine| self.home_on(&machine));
-        let home = home.or_else(|| home_of(&folder)).map(str::to_owned);
+        let home = self.home_at(pane.source_id(), Some(&folder));
         let (reply, mut answer) = mpsc::channel(1);
         let is_last_commit = from.eq_ignore_ascii_case(LAST_COMMIT);
         if !is_last_commit {
@@ -230,7 +207,7 @@ impl Workspace {
             let start = match is_last_commit {
                 true => Start::Branch(Some(LAST_COMMIT.into())),
                 false => match answer.recv().await {
-                    Some(Ok(found)) => start_called(&from, &folder, home.as_deref(), &found)?,
+                    Some(Ok(found)) => start_called(&from, &folder, &home, &found)?,
                     Some(Err(code)) => return Err(no_branches(&code).into()),
                     None => return Err(no_branches("not_sent").into()),
                 },
@@ -327,7 +304,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{located, start_called, Start};
+    use super::{start_called, Start, UserHome};
     use splitty_client_core::native_workspace::{Choices, Worktree};
 
     #[test]
@@ -352,8 +329,8 @@ mod tests {
             branches: branches.map(Into::into).into(),
             worktrees: vec![worktree("/home/me/trees/next"), worktree("/srv/export")],
         };
-        let home = Some("/home/me");
-        let start = |name: &str| start_called(name, "/home/me/app", home, &found);
+        let home = UserHome::new(&["/home/me".into()], None);
+        let start = |name: &str| start_called(name, "/home/me/app", &home, &found);
         let branch = |name: &str| Ok(Start::Branch(Some(name.into())));
         for (name, is) in [
             ("main", "main"),
@@ -382,31 +359,6 @@ mod tests {
                 error.contains(branches) && error.ends_with("\"next\", \"export\""),
                 "{name}: {error}"
             );
-        }
-    }
-
-    #[test]
-    fn a_path_is_meant_from_the_folder_of_its_pane() {
-        let folder = Some("/home/someone/code/shop");
-        for (path, found) in [
-            ("README.md", Some("/home/someone/code/shop/README.md")),
-            ("src/", Some("/home/someone/code/shop/src")),
-            (
-                "../api/Cargo.toml",
-                Some("/home/someone/code/api/Cargo.toml"),
-            ),
-            ("~/notes.md", Some("/home/someone/notes.md")),
-            ("/etc/hosts", Some("/etc/hosts")),
-            (".", folder),
-            ("/", Some("/")),
-        ] {
-            let located = located(path, folder, None).map(|file| file.path);
-            assert_eq!(located.as_deref(), found, "{path}");
-        }
-        assert_eq!(located("README.md", None, None), None);
-        for (path, found) in [("~", "/root"), ("~/a.md", "/root/a.md"), ("~b", "/srv/~b")] {
-            let located = located(path, Some("/srv"), Some("/root"));
-            assert_eq!(located.unwrap().path, found);
         }
     }
 }

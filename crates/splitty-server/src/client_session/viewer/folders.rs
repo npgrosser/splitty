@@ -37,19 +37,8 @@ pub(super) fn read(
     chunk(at, bytes.len() as u64, version, budget, |_, _| Ok(bytes))
 }
 
-/// The home of the user here, named as the working directory of a shell in it.
-fn home() -> Option<String> {
-    let home = dirs::home_dir()?;
-    let home = home.canonicalize().unwrap_or(home);
-    let home = home.into_os_string().into_string().ok()?;
-    super::viewer_path_is_valid(&home).then_some(home)
-}
-
 fn list(path: &str) -> Result<Listing, Code> {
-    let mut list = Listing {
-        home: home(),
-        ..Listing::default()
-    };
+    let mut list = Listing::default();
     let mut remaining = MAX_NAMES;
     let entries = fs::read_dir(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Code::NotFound,

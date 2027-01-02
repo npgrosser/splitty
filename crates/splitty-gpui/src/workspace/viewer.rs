@@ -813,7 +813,6 @@ impl Workspace {
         let is_diff = viewer.is_some_and(|viewer| viewer.source.is_diff());
         let mut described = viewer.map(|viewer| describe(&viewer.source, in_view));
         let wait = self.viewer_wait(&key).map(|(id, _)| id);
-        self.keep_home(key.source_id(), &update.content);
         let Some(entry) = self
             .viewers
             .get_mut(&key)

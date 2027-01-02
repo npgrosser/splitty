@@ -8,7 +8,7 @@ use crate::workspace::recent::Machine;
 use splitty_client_core::assistant::{
     Content, Explorer, Host, LastMove, Link, Pane, Scene, Screen,
 };
-use splitty_client_core::external_links::{from_home, home_of};
+use splitty_client_core::external_links::UserHome;
 use splitty_client_core::settings::SettingsField;
 use splitty_client_core::workspace::{
     PaneKey, ProgramState, ScreenState, SourceStatus, ViewerSource,
@@ -34,12 +34,12 @@ pub(super) fn folder(path: &str) -> String {
     }
 }
 
-/// The same where the home of the user there is known. Only that is `~` then, and
-/// that of somebody else keeps its whole path.
-fn told(path: &str, home: Option<&str>) -> String {
-    match home.filter(|_| path.starts_with('/')) {
-        Some(home) => from_home(path, Some(home)),
-        None => folder(path),
+/// The same with the home that the service there has named. Only that is `~`
+/// then, and that of somebody else keeps its whole path.
+fn told(path: &str, home: &UserHome) -> String {
+    match home.is_known && path.starts_with('/') {
+        true => home.short(path),
+        false => folder(path),
     }
 }
 
@@ -73,19 +73,17 @@ impl Workspace {
             // One in an app that is open on a host is on that host.
             let machine = model.machine(key.source_id());
             let host = hosts.iter().find(|h| Some(h.target.as_str()) == machine);
-            let home = self.machine_of(key.source_id());
-            let home = home.and_then(|machine| self.home_on(&machine));
             screens.push(Screen {
                 key: key.clone(),
                 name: name.map_or_else(|| format!("Screen {}", index + 1), hosts::display),
                 host: host.map(|host| host.name.clone()),
                 visible,
                 panes: state
-                    .map(|state| self.voice_panes(source, state, visible, home, cx))
+                    .map(|state| self.voice_panes(source, state, visible, cx))
                     .unwrap_or_default(),
             });
         }
-        let last_move = self.last_move().map(|(machine, steps)| LastMove {
+        let last_move = self.last_move().map(|(machine, source, steps)| LastMove {
             host: match machine {
                 Machine::ThisComputer => None,
                 Machine::Host(target) => {
@@ -95,7 +93,7 @@ impl Workspace {
                     )
                 }
             },
-            home: self.home_on(machine).map(str::to_owned),
+            home: self.home_at(source, steps.first().map(|step| step.to.as_str())),
             steps: steps.clone(),
         });
         let hosts = hosts.into_iter().map(|known| {
@@ -153,7 +151,6 @@ impl Workspace {
         source: &SourceWorkspace,
         state: &ScreenState,
         visible: bool,
-        home: Option<&str>,
         cx: &App,
     ) -> Vec<Pane> {
         let displayed = match visible {
@@ -169,21 +166,27 @@ impl Workspace {
             Pane {
                 visible: displayed.iter().any(|shown| shown == id.as_str()),
                 focused: focused == Some(id.as_str()),
-                content: self.voice_content(source, state, &key, home, cx),
+                content: self.voice_content(source, state, &key, cx),
                 key,
             }
         })
         .collect()
     }
 
-    /// What an explorer shows. `home` is that of the user there. A service that
-    /// does not tell it changes no files either.
-    pub(super) fn explorer(&self, key: &PaneKey, home: Option<&str>) -> Option<Explorer> {
+    /// The home of the user on the computer of a source, for somebody who is in
+    /// `folder` there.
+    pub(super) fn home_at(&self, source: SourceId, folder: Option<&str>) -> UserHome {
+        let source = self.model.as_ref().and_then(|model| model.source(source));
+        UserHome::new(source.map_or(&[], SourceWorkspace::home_paths), folder)
+    }
+
+    /// What an explorer shows.
+    pub(super) fn explorer(&self, key: &PaneKey) -> Option<Explorer> {
         let chosen = self.chosen_entries(key).into_iter();
         let directory = self.folder_path(key)?;
         Some(Explorer {
             directory: directory.to_owned(),
-            home: home.or_else(|| home_of(directory)).map(str::to_owned),
+            home: self.home_at(key.source_id(), Some(directory)),
             chosen: chosen.map(Into::into).collect(),
             only_changed: self.lists_only_changed(key),
         })
@@ -194,13 +197,12 @@ impl Workspace {
         source: &SourceWorkspace,
         state: &ScreenState,
         key: &PaneKey,
-        home: Option<&str>,
         cx: &App,
     ) -> Content {
         let mut panes = state.panes.iter();
         let pane = panes.find(|(id, _)| id.as_str() == key.pane_id());
         let pane = pane.map(|(_, pane)| pane);
-        if let Some(explorer) = self.explorer(key, home) {
+        if let Some(explorer) = self.explorer(key) {
             return Content::Explorer(explorer);
         }
         let viewer = pane.and_then(|pane| pane.viewer.as_ref());
@@ -218,7 +220,8 @@ impl Workspace {
         let title = title.filter(|title| !title.is_empty()).map(hosts::display);
         let directory = self.folder_of(key, cx);
         let directory = directory.or_else(|| pane.and_then(|pane| pane.cwd.clone()));
-        let directory = directory.as_deref().map(|path| told(path, home));
+        let directory =
+            directory.map(|path| told(&path, &self.home_at(key.source_id(), Some(&path))));
         let agent = self.panes.get(key);
         let agent = agent.and_then(|view| self.agent_told(view, cx));
         if let Some((name, state)) = agent {
@@ -242,7 +245,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder, told};
+    use super::{folder, told, UserHome};
 
     #[test]
     fn a_folder_is_told_without_the_name_of_the_user() {
@@ -262,17 +265,17 @@ mod tests {
 
     #[test]
     fn only_one_home_on_a_computer_is_told_as_such() {
-        let home = Some("/home/me");
+        let home = UserHome::new(&["/home/me".into()], None);
         for (path, expected) in [
             ("/home/me/shop", "~/shop"),
             ("/home/you/shop", "/home/you/shop"),
             ("/root", "/root"),
             ("/srv/shop", "/srv/shop"),
         ] {
-            assert_eq!(told(path, home), expected, "{path}");
+            assert_eq!(told(path, &home), expected, "{path}");
         }
-        // As long as nobody has said which one that is, it can be any.
-        assert_eq!(told("/home/you/shop", None), "~/shop");
-        assert_eq!(told("C:\\Users\\me\\shop", home), "~/shop");
+        // Where nobody says which one that is, it can be any.
+        assert_eq!(told("/home/you/shop", &UserHome::default()), "~/shop");
+        assert_eq!(told("C:\\Users\\me\\shop", &home), "~/shop");
     }
 }

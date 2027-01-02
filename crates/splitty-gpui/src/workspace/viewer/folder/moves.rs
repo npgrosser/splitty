@@ -280,10 +280,11 @@ impl Workspace {
         cx.spawn(async move |_, _| end.await.unwrap_or_else(|_| Ended::disconnected()))
     }
 
-    /// What `undo_move` takes back, and where that has happened.
-    pub(in crate::workspace) fn last_move(&self) -> Option<(&Machine, &Arc<[Step]>)> {
+    /// What `undo_move` takes back, and where that has happened: the machine, and
+    /// the source that it was at the time.
+    pub(in crate::workspace) fn last_move(&self) -> Option<(&Machine, SourceId, &Arc<[Step]>)> {
         let undo = self.explorers.undo.as_ref()?;
-        Some((&undo.machine, &undo.steps))
+        Some((&undo.machine, undo.key.source_id(), &undo.steps))
     }
 
     /// The explorer that takes the last move or new name back: its own, or

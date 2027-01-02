@@ -1157,7 +1157,7 @@ impl Workspace {
     pub(super) fn ground_of(&self, action: &Action, cx: &mut App) -> Option<Ground> {
         let scene = self.voice_scene(cx);
         if *action == Action::Run(KeyCommand::UndoMove) {
-            let machine = self.last_move().map(|(machine, _)| machine.clone());
+            let machine = self.last_move().map(|(machine, ..)| machine.clone());
             return Some(Ground::Moved(machine.zip(scene.last_move)));
         }
         if action.needs_focus() {
@@ -1457,7 +1457,8 @@ impl Workspace {
                 }
             }
             Action::Run(KeyCommand::UndoMove) => {
-                let home = self.voice_scene(cx).last_move.and_then(|last| last.home);
+                let last = self.voice_scene(cx).last_move;
+                let home = last.map(|last| last.home).unwrap_or_default();
                 let ends = self.undo_move(cx)?;
                 Ok(files::told(ends, home, cx))
             }

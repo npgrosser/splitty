@@ -532,6 +532,11 @@ async fn native_welcome_leaves_screen_order_to_the_catalog() {
     let (mut peer, task) = framed(&state, Role::Main).await;
     let welcome = next_text(&mut peer, "mux.welcome").await;
     assert!(welcome.get("screens").is_none());
+    let home = dirs::home_dir().and_then(|home| home.canonicalize().ok());
+    let told = welcome["homePaths"]
+        .as_array()
+        .and_then(|paths| paths.last());
+    assert_eq!(told.and_then(|path| path.as_str()).map(Into::into), home);
     peer.sender
         .json(
             splitty_transport::wire::Kind::Text,

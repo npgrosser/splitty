@@ -8,11 +8,13 @@
 #[cfg(unix)]
 mod private_dir;
 mod settings;
+mod ways;
 
 #[cfg(unix)]
 pub use private_dir::PrivateDir;
 
 pub use settings::*;
+pub use ways::ways_to;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

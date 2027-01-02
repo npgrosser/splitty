@@ -1868,8 +1868,6 @@ mod tests {
         assert!(listing.valid_for(path.to_str().unwrap()));
         assert!(listing.incomplete);
         assert_eq!(listing.entries.len(), 3);
-        let home = dirs::home_dir().and_then(|home| home.canonicalize().ok());
-        assert_eq!(listing.home.map(Into::into), home);
         assert_eq!(listing.entries[0].kind, Kind::Folder);
         assert_eq!(listing.entries[1].name, ".hidden");
         assert_eq!(listing.entries[2].size, CHUNK_BYTES + 1);

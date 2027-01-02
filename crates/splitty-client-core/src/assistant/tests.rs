@@ -1,5 +1,6 @@
 use super::*;
 use crate::document::entries::Step;
+use crate::external_links::UserHome;
 use crate::settings::SettingsField;
 use crate::workspace::{MovePlacement, SourceWorkspace};
 use serde_json::{json, Value};
@@ -28,7 +29,7 @@ fn terminal(title: &str, is_busy: bool) -> Content {
 fn explorer(chosen: &[&str]) -> Content {
     Content::Explorer(Explorer {
         directory: "/home/me/code/shop".into(),
-        home: Some("/home/me".into()),
+        home: UserHome::new(&["/home/me".into()], None),
         chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
         only_changed: false,
     })
@@ -539,7 +540,7 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         Ok(Action::Files {
             pane: pane.clone(),
             folder: "/home/me/code/shop".into(),
-            home: Some("/home/me".into()),
+            home: UserHome::new(&["/home/me".into()], None),
             what,
         })
     };
@@ -641,7 +642,7 @@ fn files_are_moved_and_loaded_in_an_explorer_only() {
         };
         Some(LastMove {
             host: Some("devbox".into()),
-            home: None,
+            home: UserHome::default(),
             steps: [step].into(),
         })
     };

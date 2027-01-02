@@ -50,7 +50,7 @@ impl Library {
     /// the service has said so.
     pub(super) fn skills_folders(&self) -> Vec<String> {
         let known = self.skills.iter().flatten();
-        let folders = known.flat_map(|all| std::iter::once(&all.folder).chain(&all.real));
+        let folders = known.flat_map(|all| std::iter::once(&all.folder).chain(&all.ways));
         folders.filter(|it| !it.is_empty()).cloned().collect()
     }
 

@@ -233,29 +233,70 @@ fn located(name: &str, folder: Option<&str>) -> Option<String> {
     resolved(name, folder)
 }
 
-/// The absolute path that somebody means who is in `folder`, where `~` is
-/// `home`.
-pub fn path_from(name: &str, folder: &str, home: Option<&str>) -> Option<String> {
-    let rest = name.strip_prefix('~');
-    match rest.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
-        Some(rest) => resolved(&format!("{}{rest}", home?), None),
-        None => resolved(name, Some(folder)),
+/// The home of the user on a computer, for somebody who is not told their name:
+/// they know it as `~`, as in a shell there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserHome {
+    /// Each path of it, the last one without links.
+    paths: Vec<String>,
+    /// The service there has named it. Otherwise it is a guess, which is enough
+    /// to show something and not to change it.
+    pub is_known: bool,
+}
+
+impl UserHome {
+    /// As the service names it, with each path of it. Where it names none, it
+    /// is the one that `folder` seems to be in.
+    pub fn new(named: &[String], folder: Option<&str>) -> Self {
+        let likely = || folder.and_then(home_of).map(str::to_owned);
+        Self {
+            paths: match named.is_empty() {
+                true => likely().into_iter().collect(),
+                false => named.to_vec(),
+            },
+            is_known: !named.is_empty(),
+        }
+    }
+
+    /// A path as they are told it.
+    pub fn short(&self, path: &str) -> String {
+        let below = |home: &String| {
+            let rest = path.strip_prefix(home.as_str())?;
+            (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+        };
+        match self.paths.iter().find_map(below) {
+            Some(rest) => format!("~{rest}"),
+            None => path.to_owned(),
+        }
+    }
+
+    /// The absolute path that they mean in `folder`.
+    pub fn whole(&self, name: &str, folder: Option<&str>) -> Option<String> {
+        match below_home(name) {
+            Some(rest) => resolved(&format!("{}{rest}", self.paths.last()?), None),
+            None => resolved(name, folder),
+        }
+    }
+
+    /// The file or folder that they want to see there, and the lines in it.
+    /// Only what they say can name lines: a folder may be called like a file
+    /// with some.
+    pub fn file(&self, named: &str, folder: Option<&str>) -> Option<LinkedFile> {
+        let (path, place) = split_place(named);
+        let path = self.whole(path, folder)?;
+        Some(LinkedFile { path, place })
     }
 }
 
-/// The same path for somebody who is not told the name of the user, as
-/// `path_from` takes it.
-pub fn from_home(path: &str, home: Option<&str>) -> String {
-    let rest = home.and_then(|home| path.strip_prefix(home));
-    match rest.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
-        Some(rest) => format!("~{rest}"),
-        None => path.to_owned(),
-    }
+/// What a path names below the home, where it begins with that.
+pub(crate) fn below_home(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix('~')?;
+    (rest.is_empty() || rest.starts_with('/')).then_some(rest)
 }
 
 /// The home of some user that this path is in: `/root`, `/home/me`, `/Users/me`,
 /// and the same below one more folder, as `/var/home/me`.
-pub fn home_of(path: &str) -> Option<&str> {
+fn home_of(path: &str) -> Option<&str> {
     let parts: Vec<_> = path.split('/').collect();
     let has_homes = |part: &&str| matches!(part.to_ascii_lowercase().as_str(), "home" | "users");
     let end = match *parts.get(1).filter(|_| path.starts_with('/'))? {
@@ -271,7 +312,7 @@ pub fn home_of(path: &str) -> Option<&str> {
 fn resolved(name: &str, folder: Option<&str>) -> Option<String> {
     let folder = folder.filter(|folder| folder.starts_with('/'));
     let (base, path) = match name.strip_prefix("~/") {
-        Some(path) => (home(folder?)?, path),
+        Some(path) => (home_of(folder?)?, path),
         None if name.starts_with('/') => ("", name),
         None => (folder?, name),
     };
@@ -329,18 +370,6 @@ fn lines(place: &str) -> Option<Place> {
         None => (line(place)?, line(place)?),
     };
     Some(Place::Lines(first.min(last), first.max(last)))
-}
-
-/// The home of the user whose folder this is.
-fn home(folder: &str) -> Option<&str> {
-    if folder == "/root" || folder.starts_with("/root/") {
-        return Some("/root");
-    }
-    let rest = folder
-        .strip_prefix("/home/")
-        .or_else(|| folder.strip_prefix("/Users/"))?;
-    let user = rest.split('/').next().filter(|user| !user.is_empty())?;
-    Some(&folder[..folder.len() - rest.len() + user.len()])
 }
 
 /// Whether a URL names the machine that opens it.
@@ -480,9 +509,14 @@ mod tests {
         assert_eq!(linked_file("/w/a.md", None), file("/w/a.md", None));
     }
 
+    fn home(paths: &[&str]) -> UserHome {
+        let paths: Vec<_> = paths.iter().map(|path| (*path).to_owned()).collect();
+        UserHome::new(&paths, None)
+    }
+
     #[test]
     fn a_path_is_meant_from_a_folder() {
-        let folder = "/home/me/app";
+        let (mine, folder) = (home(&["/home/me"]), "/home/me/app");
         for (name, path) in [
             ("a.md", Some("/home/me/app/a.md")),
             ("a b:12", Some("/home/me/app/a b:12")),
@@ -492,20 +526,61 @@ mod tests {
             ("../../../x", Some("/x")),
             ("~", Some("/home/me")),
             ("~/x", Some("/home/me/x")),
+            ("~me/x", Some("/home/me/app/~me/x")),
             ("/", Some("/")),
             ("/w/a.md", Some("/w/a.md")),
             ("../../../../x", None),
             ("a\\b", None),
             ("a\u{202e}b", None),
         ] {
-            let whole = path_from(name, folder, Some("/home/me"));
+            let whole = mine.whole(name, Some(folder));
             assert_eq!(whole.as_deref(), path, "{name}");
+        }
+        assert_eq!(mine.whole("a.md", None), None);
+    }
+
+    #[test]
+    fn only_a_name_has_lines_of_a_file() {
+        let (odd, folder) = (home(&["/home/name:12"]), Some("/srv/version:12"));
+        for (name, path, place) in [
+            (".", "/srv/version:12", None),
+            ("..", "/srv", None),
+            ("~", "/home/name:12", None),
+            ("~/a.md", "/home/name:12/a.md", None),
+            ("~/a.md:7", "/home/name:12/a.md", Some(Place::Lines(7, 7))),
+            ("a.md:7", "/srv/version:12/a.md", Some(Place::Lines(7, 7))),
+        ] {
+            let path = path.to_owned();
+            assert_eq!(
+                odd.file(name, folder),
+                Some(LinkedFile { path, place }),
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn a_home_is_told_apart_from_another_one() {
-        for (path, home) in [
+        // `/home` can be a link. Each path of a home is hidden, and the last one
+        // is where it is.
+        let mine = home(&["/home/me", "/var/home/me"]);
+        assert!(mine.is_known);
+        for (path, told) in [
+            ("/home/me", "~"),
+            ("/home/me/app/~", "~/app/~"),
+            ("/var/home/me/app", "~/app"),
+            ("/home/meow/app", "/home/meow/app"),
+            ("/home/you/app", "/home/you/app"),
+            ("/srv/home/me", "/srv/home/me"),
+        ] {
+            assert_eq!(mine.short(path), told);
+        }
+        assert_eq!(
+            mine.whole("~/app", None).as_deref(),
+            Some("/var/home/me/app")
+        );
+
+        for (folder, home) in [
             ("/home/me/app/a.md", Some("/home/me")),
             ("/home/me", Some("/home/me")),
             ("/Users/me/Library", Some("/Users/me")),
@@ -519,22 +594,15 @@ mod tests {
             ("/", None),
             ("", None),
         ] {
-            assert_eq!(home_of(path), home, "{path}");
+            let likely = UserHome::new(&[], Some(folder));
+            assert!(!likely.is_known);
+            assert_eq!(likely.whole("~", None).as_deref(), home, "{folder}");
+            assert_eq!(
+                likely.short(folder).starts_with('~'),
+                home.is_some(),
+                "{folder}"
+            );
         }
-        let mine = Some("/home/me");
-        for (path, told) in [
-            ("/home/me", "~"),
-            ("/home/me/app/~", "~/app/~"),
-            ("/home/meow/app", "/home/meow/app"),
-            ("/srv/home/me", "/srv/home/me"),
-        ] {
-            assert_eq!(from_home(path, mine), told);
-            assert_eq!(path_from(told, "/srv", mine).as_deref(), Some(path));
-            assert_eq!(from_home(path, None), path);
-        }
-        assert_eq!(path_from("~/app", "/home/me", None), None);
-        let odd = path_from("~me/app", "/srv", mine);
-        assert_eq!(odd.as_deref(), Some("/srv/~me/app"));
     }
 
     #[test]

@@ -1086,6 +1086,12 @@ interface MuxWelcome extends ServerEvent {
    * under /api/viewer; a window offers none of them without it.
    */
   capabilities?: string[]; // includes "workspace-catalog-v1", "screen-placement-v1", "hub-host-decisions-v1", "ssh-prompts-v1", "hub-auto-forward-v1" and "hub-host-state-v1" (local main connections only), "server-templates-v1", "managed-jobs-v1", "editor-open-v1", "file-offer-v1", "upload-control-v1", "pty-size-v1", "terminal-state-v1", "terminal-input-bytes-v1", "layout-arrange-v1", "tab-select-v1", "tab-placement-v1", "viewer-v1", "viewer-annotations-v1", "program-status-v1", "close-assessment-v1", "notification-notices-v1", "screen-names-v1", "template-names-v1", "scratchpad-versions-v1", "viewer-reviews-v1", "branch-changes-v1", "tab-group-transfer-v1" and "port-catalog-v1"; absent on old servers
+  /**
+   * Each path of the home folder of the account that the server runs as: as
+   * that has it, then after each link on the way there, the last one without
+   * any. Absent on old servers, and for an account without one.
+   */
+  homePaths?: string[];
 }
 
 /** Summary of a screen in the ordered workspace snapshot. */
@@ -2965,12 +2971,9 @@ export type FileServerMessage =
 // viewer-folders-v1. One scan of at most 2,048 children and 384 KiB of
 // valid names. The listing is a single JSON document in a viewer.chunk,
 // version l- followed by the hex SHA-256 of that JSON. Size is in bytes.
-// `home` is the home folder of the account that the server runs as, without
-// links. Older servers and those without one leave it out.
 export type ViewerFolder = {
   entries: { name: string; kind: "folder" | "file" | "other"; size: number; link: boolean }[];
   incomplete: boolean;
-  home?: string;
 };
 // viewer-trees-v1. All below a folder, a folder before what it holds. Links,
 // special files, unfinished uploads and what cannot be read are left out and
@@ -3298,8 +3301,8 @@ export interface ResolvedNativeTheme {
  * `save` answers 409 when one of this name exists and `replace` is not set. */
 export interface AssistantSkills {
   folder: string;
-  /** The same place without links, where it has another name then. */
-  real?: string;
+  /** Its other paths: after each link on the way there, the last without any. */
+  ways?: string[];
   skills: AssistantSkill[];
   problems: { folder: string; reason: string }[];
 }

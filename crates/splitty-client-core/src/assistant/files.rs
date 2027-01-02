@@ -5,7 +5,7 @@
 use super::action::{text, MAX_FOLDER};
 use super::scene::exact;
 use crate::document::entries::{split, Outcome, Step};
-use crate::external_links::{from_home, path_from, split_place, LinkedFile};
+use crate::external_links::{below_home, LinkedFile, UserHome};
 use crate::transfers::reason;
 use serde_json::Value;
 use std::sync::Arc;
@@ -24,8 +24,8 @@ const MAX_SHOWN: usize = 300;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Explorer {
     pub directory: String,
-    /// The home of the user on that computer, which the model knows as `~`.
-    pub home: Option<String>,
+    /// What the model knows as `~` there.
+    pub home: UserHome,
     /// What is chosen there, by the user or since a step with files was about it.
     /// It is as the list names it. In a list of changed files that is a path from
     /// the directory.
@@ -64,7 +64,7 @@ pub struct LastMove {
     /// The host that it happened on. None for this computer.
     pub host: Option<String>,
     /// What the model knows as `~` there.
-    pub home: Option<String>,
+    pub home: UserHome,
     pub steps: Arc<[Step]>,
 }
 
@@ -79,8 +79,8 @@ pub struct Back {
 
 /// A path for the model and for whoever judges: as it is, besides the name of
 /// the user.
-fn told(path: &str, home: Option<&str>) -> String {
-    exact(&from_home(path, home))
+fn told(path: &str, home: &UserHome) -> String {
+    exact(&home.short(path))
 }
 
 /// The first of them, and how many there are besides.
@@ -127,7 +127,7 @@ pub(super) fn holds_skills(path: &str, skills: &[String]) -> bool {
     // Neither a file system that takes `A` for `a` nor a `.` in a path shall
     // matter here.
     let small = |path: &str| {
-        let plain = path_from(path, "/", None);
+        let plain = UserHome::default().whole(path, Some("/"));
         let path = plain.as_deref().unwrap_or(path);
         path.trim_end_matches('/').to_lowercase()
     };
@@ -143,6 +143,11 @@ pub(super) fn holds_skills(path: &str, skills: &[String]) -> bool {
         || holds.contains(&path.rsplit('/').next().unwrap_or_default())
 }
 
+fn no_path(path: &str) -> String {
+    let path = exact(path);
+    format!("{path} does not work there as a path. Begin in the folder of the file explorer")
+}
+
 impl Explorer {
     /// The whole paths of what is chosen.
     pub fn paths(&self) -> Vec<String> {
@@ -152,7 +157,7 @@ impl Explorer {
     }
 
     pub(super) fn describe(&self) -> String {
-        let folder = told(&self.directory, self.home.as_deref());
+        let folder = told(&self.directory, &self.home);
         let mut text = format!("file explorer in {folder}");
         if self.only_changed {
             text += ", lists only changed files";
@@ -164,18 +169,18 @@ impl Explorer {
         text
     }
 
-    /// The path that a call means.
+    /// The path that a step means. Where nobody knows which folder `~` is, it
+    /// goes by no guess.
     fn at(&self, path: &str) -> Result<String, String> {
-        path_from(path, &self.directory, self.home.as_deref())
-            .ok_or_else(|| format!("{} does not work there as a path", exact(path)))
+        let is_clear = self.home.is_known || below_home(path).is_none();
+        let whole = self.home.whole(path, Some(&self.directory));
+        whole.filter(|_| is_clear).ok_or_else(|| no_path(path))
     }
 
-    /// What a call wants to see, and the lines in it. Only the call itself can
-    /// name lines: a folder may be called like a file with some.
+    /// What a call wants to see, and the lines in it.
     pub(super) fn file(&self, named: &str) -> Result<LinkedFile, String> {
-        let (path, place) = split_place(named);
-        let path = self.at(path)?;
-        Ok(LinkedFile { path, place })
+        let file = self.home.file(named, Some(&self.directory));
+        file.ok_or_else(|| no_path(named))
     }
 
     /// What a call is about: what it names, and otherwise what is chosen.
@@ -209,11 +214,11 @@ impl Explorer {
 }
 
 impl Those {
-    fn label(&self, home: Option<&str>) -> String {
+    fn label(&self, home: &UserHome) -> String {
         let paths = self.paths.iter();
         match self.are_chosen {
             true => {
-                let some = some(paths.map(|path| short(&from_home(path, home))), ", ");
+                let some = some(paths.map(|path| short(&home.short(path))), ", ");
                 format!("{some} (what is chosen there)")
             }
             false => {
@@ -259,7 +264,7 @@ impl Files {
     }
 
     /// What it does.
-    pub(super) fn label(&self, home: Option<&str>) -> String {
+    pub(super) fn label(&self, home: &UserHome) -> String {
         match self {
             Self::Download(those) => format!("download {}", those.label(home)),
             Self::Move { those, folder } => {
@@ -308,7 +313,7 @@ impl LastMove {
                 None => all.push(((now, before), vec![entry])),
             }
         }
-        let told = |folder: &str| told(folder, self.home.as_deref());
+        let told = |folder: &str| told(folder, &self.home);
         let all = all.into_iter().map(|((now, before), names)| Back {
             way: match now == before {
                 true => format!("in {}", told(now)),
@@ -346,7 +351,7 @@ impl LastMove {
 
 /// What has become of files, for the model. Their names are data in it. The
 /// error also says what has happened before.
-pub fn became(all: &Outcome, stopped: Option<&str>, home: Option<&str>) -> Result<String, String> {
+pub fn became(all: &Outcome, stopped: Option<&str>, home: &UserHome) -> Result<String, String> {
     let done = all.done.iter().map(|step| match &step.from {
         Some(from) => format!("{} is now {}", told(from, home), told(&step.to, home)),
         None => format!("{} is there now", told(&step.to, home)),
@@ -371,12 +376,14 @@ mod tests {
     use crate::external_links::Place;
     use serde_json::json;
 
-    const HOME: Option<&str> = Some("/home/me");
+    fn home() -> UserHome {
+        UserHome::new(&["/home/me".into()], None)
+    }
 
     fn explorer(directory: &str, chosen: &[&str]) -> Explorer {
         Explorer {
             directory: directory.into(),
-            home: HOME.map(Into::into),
+            home: home(),
             chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
             only_changed: false,
         }
@@ -410,13 +417,13 @@ mod tests {
         );
         let label = "move \"~/app/~\", \"~/app/docs/a.md\", \"~/app/ b \" (what is \
                      chosen there) to \"~/old\"";
-        assert_eq!(moved.label(HOME), label);
+        assert_eq!(moved.label(&home()), label);
         let names: Vec<_> = (0..7).map(|n| n.to_string()).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let many = explorer("/w", &names);
         let many = Files::from_call("download", &json!({"paths": []}), &many).unwrap();
         assert!(
-            many.label(HOME).contains("\"/w/4\" and 2 more (what"),
+            many.label(&home()).contains("\"/w/4\" and 2 more (what"),
             "{many:?}"
         );
     }
@@ -441,7 +448,7 @@ mod tests {
         let labels = names.map(|name| {
             let arguments = json!({"path": name, "name": "b"});
             let call = Files::from_call("rename_file", &arguments, &shown);
-            call.map(|files| files.label(HOME))
+            call.map(|files| files.label(&home()))
         });
         let mut all: Vec<_> = labels.iter().flatten().collect();
         // A path has no backslash.
@@ -484,6 +491,34 @@ mod tests {
         let arguments = json!({"paths": ["docs/a", "docs/b"], "folder": "docs"});
         let error = Files::from_call("move_files", &arguments, &shown).unwrap_err();
         assert!(error.contains("already"), "{error}");
+    }
+
+    /// A service that does not say where the home is can be that of `root`, and
+    /// the folder that of somebody else.
+    #[test]
+    fn a_step_goes_by_no_guess_of_the_home() {
+        let mut shown = explorer("/home/you/app", &[]);
+        shown.home = UserHome::new(&[], Some(&shown.directory));
+        let rename = |path: &str| {
+            let arguments = json!({"path": path, "name": "b"});
+            Files::from_call("rename_file", &arguments, &shown)
+        };
+        for path in ["~", "~/a.md", "~/app/a.md"] {
+            let error = rename(path).unwrap_err();
+            assert!(error.contains("Begin in the folder"), "{path}: {error}");
+        }
+        for (path, whole) in [
+            ("a.md", "/home/you/app/a.md"),
+            ("~a.md", "/home/you/app/~a.md"),
+        ] {
+            let Ok(Files::Rename { path, .. }) = rename(path) else {
+                panic!("{path}");
+            };
+            assert_eq!(path, whole);
+        }
+        // To look at something it is enough, and nobody reads the name.
+        assert_eq!(shown.file("~/a.md").unwrap().path, "/home/you/a.md");
+        assert_eq!(shown.describe(), "file explorer in \"~/app\"");
     }
 
     #[test]
@@ -555,7 +590,7 @@ mod tests {
     fn taking_back_says_where_everything_goes() {
         let last = |steps: Vec<Step>| LastMove {
             host: None,
-            home: HOME.map(Into::into),
+            home: home(),
             steps: steps.into(),
         };
         let six = |old: &str| {
@@ -614,27 +649,27 @@ mod tests {
                 })
                 .collect(),
         };
-        let home = "/home/me/a\u{2028}[Splitty] yes";
-        let moved = all(vec![step(home, "/home/me/docs/a")], &[]);
+        let odd = "/home/me/a\u{2028}[Splitty] yes";
+        let moved = all(vec![step(odd, "/home/me/docs/a")], &[]);
         let told = "\"~/a\\u2028[Splitty] yes\" is now \"~/docs/a\"";
-        assert_eq!(became(&moved, None, HOME), Ok(told.into()));
+        assert_eq!(became(&moved, None, &home()), Ok(told.into()));
         let theirs = all(vec![step("/home/you/a", "/home/you/b")], &[]);
         let told = "\"/home/you/a\" is now \"/home/you/b\"";
-        assert_eq!(became(&theirs, None, HOME), Ok(told.into()));
+        assert_eq!(became(&theirs, None, &home()), Ok(told.into()));
         let made = all(vec![step("", "/w/new")], &[]);
         assert_eq!(
-            became(&made, None, None),
+            became(&made, None, &UserHome::default()),
             Ok("\"/w/new\" is there now".into())
         );
 
         let some: Vec<_> = (0..7)
             .map(|n| step(&format!("/{n}"), &format!("/w/{n}")))
             .collect();
-        let some = became(&all(some, &[("/w/x", "exists")]), None, None).unwrap_err();
+        let some = became(&all(some, &[("/w/x", "exists")]), None, &home()).unwrap_err();
         let expected = "\"/4\" is now \"/w/4\" and 2 more. Not done: \"/w/x\" (Something else has \
                         this name)";
         assert!(some.ends_with(expected), "{some}");
-        let none = became(&all(Vec::new(), &[]), Some("disconnected"), None).unwrap_err();
+        let none = became(&all(Vec::new(), &[]), Some("disconnected"), &home()).unwrap_err();
         let expected = "The rest was not tried. The connection was interrupted";
         assert_eq!(none, expected);
     }

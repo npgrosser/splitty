@@ -127,7 +127,6 @@ impl Desk<'_> {
                                 link: false,
                             }],
                             incomplete: false,
-                            home: None,
                         }))),
                     },
                     (None, _) => ViewerContent::Failed {

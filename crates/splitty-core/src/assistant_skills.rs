@@ -52,9 +52,10 @@ pub struct Problem {
 pub struct Skills {
     /// Where they are, whether that exists or not.
     pub folder: String,
-    /// The same place without links, where it has another name then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub real: Option<String>,
+    /// Its other paths: after each link on the way there, the last one without
+    /// any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<String>,
     pub skills: Vec<Skill>,
     #[serde(default)]
     pub problems: Vec<Problem>,
@@ -75,20 +76,13 @@ pub fn folder(config_dir: &Path) -> PathBuf {
     config_dir.join("assistant").join("skills")
 }
 
-/// The same place without links, also where the last of it does not exist yet.
-fn without_links(folder: &Path) -> Option<PathBuf> {
-    let (there, real) = folder
-        .ancestors()
-        .find_map(|there| Some((there, there.canonicalize().ok()?)))?;
-    Some(real.join(folder.strip_prefix(there).ok()?))
-}
-
 /// All skills in this folder, by name. One that does not exist has none.
 pub fn read(folder: &Path) -> Skills {
-    let real = without_links(folder).filter(|real| real != folder);
+    let ways = crate::config::ways_to(folder);
+    let mut ways = ways.iter().map(|way| way.to_string_lossy().into_owned());
     let mut found = Skills {
-        folder: folder.to_string_lossy().into_owned(),
-        real: real.map(|real| real.to_string_lossy().into_owned()),
+        folder: ways.next().unwrap_or_default(),
+        ways: ways.collect(),
         ..Skills::default()
     };
     if is_linked(folder) {
@@ -316,20 +310,19 @@ mod tests {
     /// Whoever keeps their settings in a repository of their own has a link there.
     #[cfg(unix)]
     #[test]
-    fn a_folder_behind_a_link_is_told_by_both_names() {
+    fn a_folder_behind_a_link_is_told_with_its_other_path() {
         let directory = tempfile::tempdir().unwrap();
         let directory = directory.path().canonicalize().unwrap();
         let (linked, own) = (directory.join("config"), directory.join("dotfiles"));
         std::fs::create_dir(&own).unwrap();
-        assert_eq!(read(&folder(&own)).real, None);
         std::os::unix::fs::symlink(&own, &linked).unwrap();
-        let real = |folder: &Path| read(folder).real.map(PathBuf::from);
-        assert_eq!(real(&folder(&linked)), Some(folder(&own)));
-        prepare(&folder(&own)).unwrap();
-        assert_eq!(real(&folder(&linked)), Some(folder(&own)));
-        // So does one that is written in another way.
-        let dotted = directory.join("dotfiles/../config/.");
-        assert_eq!(real(&folder(&dotted)), Some(folder(&own)));
+        let text = |config: &Path| folder(config).to_string_lossy().into_owned();
+        let found = read(&folder(&linked));
+        assert_eq!(
+            (found.folder, found.ways),
+            (text(&linked), vec![text(&own)])
+        );
+        assert!(read(&folder(&own)).ways.is_empty());
     }
 
     /// A link could lead to a project, which says something else after a pull.

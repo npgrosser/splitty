@@ -109,6 +109,8 @@ pub struct SourceWorkspace {
     writes_supported: bool,
     /// What the service has announced.
     capabilities: Vec<String>,
+    /// Each path of the home of the user there, the last one without links.
+    home_paths: Vec<String>,
     html_assets_supported: bool,
     html_files_supported: bool,
     diffs_supported: bool,
@@ -539,6 +541,7 @@ impl SourceWorkspace {
             changes_supported: false,
             writes_supported: false,
             capabilities: Vec::new(),
+            home_paths: Vec::new(),
             html_assets_supported: false,
             html_files_supported: false,
             diffs_supported: false,

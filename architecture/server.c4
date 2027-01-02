@@ -167,6 +167,7 @@ model {
     control -> splitty.core.effect_runner 'EffectRunner, EnvContext in tests'
     control -> splitty.core.pty 'pty::manager::Manager, ListeningPort and CreateSessionOpts in tests'
     client_session -> splitty.core.ids 'ids'
+    client_session -> splitty.core.config 'Name the home of the user by each path that leads there'
     client_session -> splitty.core.mux 'Store, Op, ScreenOp, Effect'
     client_session -> splitty.core.effect_runner 'EffectRunner, EnvContext'
     client_session -> splitty.core.protocol 'Dispatcher, Request, ServerEvent, message types, the pty-size-v1, program-status-v1 and ssh-prompts-v1 capabilities'

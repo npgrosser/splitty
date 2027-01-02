@@ -694,6 +694,14 @@ impl WindowWorkspace {
             .set_capabilities(names.collect());
     }
 
+    /// The source's service has named the home of its user.
+    #[doc(hidden)]
+    pub fn ui_test_home(&mut self, id: SourceId, paths: &[&str]) {
+        let paths = paths.iter().map(|path| (*path).to_owned());
+        let mut source = self.source_mut(id).unwrap();
+        source.set_home_paths(paths.collect());
+    }
+
     /// The source's service reads each resource of an HTML file by itself.
     #[doc(hidden)]
     pub fn ui_test_html_files(&mut self, id: SourceId) {

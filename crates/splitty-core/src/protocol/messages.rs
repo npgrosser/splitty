@@ -348,6 +348,10 @@ pub enum ServerEvent {
         id: String,
         timestamp: i64,
         capabilities: Vec<String>,
+        /// Each path of the home folder of the user as whom the service runs,
+        /// the last one without links.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        home_paths: Vec<String>,
     },
 
     #[serde(rename = "mux.screen_snapshot", rename_all = "camelCase")]
@@ -631,6 +635,7 @@ impl ServerEvent {
             id: generate_event_id(),
             timestamp: now_millis(),
             capabilities: super::capability::welcome(local_hub),
+            home_paths: Vec::new(),
         }
     }
 
@@ -815,7 +820,7 @@ mod tests {
             serde_json::json!(super::super::capability::welcome(false))
         );
         assert_eq!(wire["type"], "mux.welcome");
-        for field in ["clientId", "screens", "serverMode"] {
+        for field in ["clientId", "screens", "serverMode", "homePaths"] {
             assert!(wire.get(field).is_none(), "{field}");
         }
     }

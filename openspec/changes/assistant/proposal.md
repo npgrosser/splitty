@@ -37,7 +37,7 @@ Out of scope:
 - `access-control`: the open microphone, what of the workspace goes to the service, who decides about an action, that text of terminals and agents has no authority, and that no program can address the assistant.
 - `client-connections`: a close that the assistant wants and that its gate has let through needs no second confirmation, unless more would be lost with it than was known.
 - `key-bindings`: Tab in the panel of the assistant. The held meaning of a key comes with `dictation`.
-- `viewer-panes`: the list of a folder names the home of the user there, so that `~` means the same for the assistant as in a shell.
+- `mux-protocol`: a service names the home of its user when a connection begins, so that `~` means the same for the assistant as in a shell there.
 
 ## Impact
 

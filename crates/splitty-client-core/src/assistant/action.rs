@@ -2,7 +2,7 @@
 use super::gate::{risk, Risk};
 use super::scene::{Content, Ids, Link, Listed, Scene};
 use super::{commands, is_same, settings, Files, Outcome};
-use crate::external_links::{LinkedFile, WebUrl};
+use crate::external_links::{LinkedFile, UserHome, WebUrl};
 use crate::keymap::Command;
 use crate::settings::SettingsField;
 use crate::workspace::{MovePlacement, PaneKey, ScreenKey};
@@ -194,7 +194,7 @@ pub enum Action {
         pane: PaneKey,
         folder: String,
         /// What the model knows as `~` there.
-        home: Option<String>,
+        home: UserHome,
         what: Files,
     },
     /// Write this into the scratchpad of a terminal, below what is there.
