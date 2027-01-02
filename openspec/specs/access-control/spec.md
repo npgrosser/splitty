@@ -493,7 +493,7 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 - **THEN** the window refuses it and never uses it for a read, a shell command or a local destination
 
 ### Requirement: Rendered Documents Are Inert
-A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs or in-memory bytes of a permitted HTML resource supplement. Only a trusted HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
+A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs or in-memory bytes of a permitted HTML resource supplement. Only a trusted HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. Only a key or a whole click of the user on a link SHALL follow it: a press and a release at the same place of the same rendered text. A link SHALL open an `http:` or `https:` URL through the external opener, where `localhost` is the machine of the pane as for a link in a terminal; a relative link, an absolute path and a `file:` URL without a host the named file or folder of that machine in a viewer pane, as a document opened from this one (see `viewer-panes`, Opening A Viewer); and a link to a heading of a Markdown document its place there. An empty fragment and `top` SHALL lead to the beginning. In a rendered HTML document, which does not know the places of its parts, every other link to an anchor SHALL do nothing, and so SHALL any other link.
 
 #### Scenario: A script in an HTML report
 - **WHEN** a viewer pane renders an HTML file holding `<script>`, an `onerror` attribute and a `javascript:` link
@@ -514,6 +514,26 @@ A client SHALL render a Markdown or HTML document without executing any script, 
 #### Scenario: A link to a website
 - **WHEN** the user clicks an `https:` link in a rendered document
 - **THEN** the system browser opens it, and the window does not navigate
+
+#### Scenario: A link to a file
+- **WHEN** the document `/srv/docs/plan.md` of a host holds `[notes](../notes.md)` and the user clicks it
+- **THEN** a viewer pane next to it shows `/srv/notes.md` of that host, and the document is shown again when that pane is closed
+
+#### Scenario: Half a click
+- **WHEN** the user presses the button beside a link and releases it on the link, or the document is rendered anew between press and release, or the press selects text
+- **THEN** nothing opens
+
+#### Scenario: A document that has gone
+- **WHEN** the user clicks a link to `http://localhost:3000/` in a document of a host, and its pane is closed before the forward of port 3000 is ready
+- **THEN** no browser opens
+
+#### Scenario: A link to a heading
+- **WHEN** a Markdown document holds `[goal](#the-goal)` and the heading `## The goal` outside the part in view, and the user clicks the link
+- **THEN** the document shows that heading, and no pane opens
+
+#### Scenario: A link of another kind
+- **WHEN** the user clicks a link to `javascript:alert(1)`, `mailto:me@example.com`, `tel:12345` or `//example.com/a`
+- **THEN** nothing opens
 
 ### Requirement: Template Apply Authority
 Template application SHALL be accepted only through authenticated window session connections. The generic `POST /api/mux/op` and native `mux.op` API SHALL reject `apply_template`, including owner control requests. Restricted agent sockets SHALL expose neither application nor extraction.

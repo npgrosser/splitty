@@ -8,6 +8,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Links in documents](changes/follow-document-links/design.md) FDL-1 and FDL-2** (2027-01-02, provisional, tbd)
+  - **FDL-1** Absolute paths and `file:` URLs in a rendered document open files too. Alternative: relative links only.
+  - **FDL-2** A link to a heading of another file opens that file at its beginning. Alternative: keep the place until the file has been read, and scroll there.
 - **[Documents next to their source](changes/open-beside-source/design.md) OBS-1** (2027-01-02, provisional, tbd): a document that is shown again takes the document that showed it last as the one it goes back to when it closes, and its terminal when a terminal did. Alternative: the first one stays.
 - **[Open Screens on other devices](specs/server-modes/spec.md#requirement-open-desktop-on-other-devices) RDS-9 to RDS-18** (2027-01-01, provisional, tbd). See `reach-desktop-screens/design.md`.
   - **RDS-9** The setting is called `remote.reachOpenScreens` and is on. Off by default, it would be missed exactly when it is needed. Off stands in a file of its own, `reach-open-screens.off`, which earlier versions leave alone.

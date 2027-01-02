@@ -637,13 +637,6 @@ Hardening candidates, not open holes.
   event. Now a script in a world of the app's own keeps the position (`KEEP_POSITION` in
   `crates/splitty-gpui/src/web_view/macos/document.rs`). `tests/web_view.rs` expects it on both systems, and the
   macOS job runs it in WebKit.
-- **Links in a rendered document open nothing** (found on 2026-12-24 in the review of
-  `viewer-sandboxed-html`). `access-control`, "Rendered Documents Are Inert", promises that a link to a
-  website opens in the system browser, a relative link the named file in a viewer pane, and an anchor its
-  place in the document. The browser client did that. The desktop app drops every click
-  (`on_link_click` in `crates/splitty-gpui/src/workspace/viewer.rs`), and `docs/files-and-editors.md` says
-  so. Build it, or take it out of the requirement. Check with a Markdown file that holds one link of each
-  kind.
 - **`Alt+R` does not reach the window where NVIDIA's overlay is on** (seen on 2026-12-24, Windows 11). The
   overlay takes the key in the whole system and shows its statistics instead, so the default key of Arrange
   Panes does nothing. The palette starts the mode, and the key can be changed in the settings. Choose
