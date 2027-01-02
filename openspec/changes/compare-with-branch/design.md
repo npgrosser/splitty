@@ -62,7 +62,7 @@ The private metadata now has an object directory of its own too, with the reposi
 
 The service checks each path before it goes into the index, by size, kind and whether it can be read, because Git gives up on all files for one that it cannot read. Together these files are no larger than what a comparison has room for.
 
-A file that was only taken out of the index looks like a new one, and the fork has it. Git compares such a file whatever its size, since only its changes need room. Otherwise it would count twice, as deleted and as new. Where new files found no room, Git names those that the index has lost, and all new files are gone through once more with that in mind, so that it holds beyond the names that there is room for as well. Where there are too many lost files even for that, the comparison fails as too large instead of counting wrong.
+A file that was only taken out of the index looks like a new one, and the fork has it. Git compares such a file whatever its size, since only its changes need room. Otherwise it would count twice, as deleted and as new. Where new files found no room, Git names those that the index has lost, and all new files are gone through once more with that in mind, so that it holds beyond the names that there is room for as well. Where there are too many lost files even for that, the comparison fails instead of counting wrong.
 
 ### In the window
 

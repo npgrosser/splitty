@@ -774,6 +774,12 @@ Hardening candidates, not open holes.
   or counted. Check: commit a file, change it, take away the right to read it and open the review. Possible fix: ask
   for the changed names first, leave out with a pathspec what cannot be opened, and name it.
 
+- **Two files whose names are no text can become one in a review** (2027-01-02, `compare-with-branch`). A link is
+  deleted, a file is added beside it, and their names are not UTF-8 and differ in nothing but such bytes. The patch
+  becomes text before it is read, so both headers are alike, and that looks like one file that has become of another
+  kind (`Patch::parse` in `crates/splitty-core/src/mux/diff.rs`). The review then counts one file less than the
+  summary and shows both parts under one name. Possible fix: have the service write such bytes the way Git quotes them.
+
 - **Names that only Windows makes difficult for a transfer** (2027-01-02, `transfer-files-in-explorer`, measured on
   Windows). In `\\wsl.localhost` a `:` in a name arrives as U+F03A, and a file chosen there is uploaded with that
   character. Names that end in a dot or a space fail one by one with "It is no longer there", and a named pipe passes

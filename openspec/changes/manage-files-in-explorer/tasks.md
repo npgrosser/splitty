@@ -17,6 +17,7 @@
 - [x] 3.3 Another name in the row, and a new folder. A view test covers a taken name.
 - [x] 3.4 An entry dropped onto a terminal. A view test covers the quoted path.
 - [ ] 3.5 Try it on Windows with a folder in WSL and on a host.
+  - So far, in the app on Linux: choosing, moving by drag with *Undo*, the menu, another name and a new folder.
 
 ## 4. Documents
 
@@ -24,5 +25,9 @@
 
 ## 5. Completion
 
-- [ ] 5.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 5.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - The reviewer is a GPT model and did not build the change, whose builders are Claude models. It reviewed the four changes of this branch together against `main` at `2c552a35`, on Linux with tests of its own, Windows and macOS by reading: the service, the protocol and the client library, then the desktop app, both at `edf55475`, and everything about Git at `7d5ad0d5`.
+  - Its own probes for this change. A refresh takes the folder under the pointer out of the list during a drag, and the button is let go without another movement. Expected: nothing, or the folder that the hint names. Observed: the folder around it. A refresh takes away the folder whose menu is open. Expected: nothing. Observed: *Upload Files…* went into the folder around it. A move back on a host ends after the host has gone. Expected: the recent files of this computer stay. Observed: one of them had the new path.
+  - Lead decisions. Fixed now: all three, each with a test. Alongside: of `abc` and `ABC`, two links to one file, neither takes the name of the other.
+  - The recheck at `7d5ad0d5` closed them. A try in the app then showed a tooltip over the first line of the menu, which has a test now.
 - [ ] 5.2 `scripts/check.py`.

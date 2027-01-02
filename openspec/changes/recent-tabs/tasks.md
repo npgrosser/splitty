@@ -24,5 +24,8 @@
 
 - [x] 3.1 `docs/keyboard.md`, `docs/guide.md`.
 - [x] 3.2 Targeted tests, format, lints of the crates concerned and the architecture check.
-- [ ] 3.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 3.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - The same review as in `manage-files-in-explorer`, at `edf55475`.
+  - Its own probes. A tab above the chosen one closes while the list is open. Expected: the choice stays. Observed: Enter led to a tab of another Screen. Ctrl+E in the open list of tabs. Expected: the files. Observed: nothing.
+  - Lead decisions. Fixed alongside: both, each with a test. No blocker.
 - [ ] 3.4 `scripts/check.py` before the merge, with the UI tests of the desktop app.
