@@ -18,7 +18,9 @@ use splitty_core::protocol::checkout::{Choices, Summary, MAX_CHOICES};
 use splitty_core::protocol::folders::MAX_NAMES;
 use std::{
     collections::{BTreeMap, HashSet},
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    io,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -40,6 +42,8 @@ use patch::{quoted, LeftOut, Patch};
 pub(crate) const OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 /// The most new files that are compared with their content.
 const MAX_NEW: usize = 2048;
+/// The most files that the index has lost and a commit still has.
+const MAX_LOST: usize = 1 << 20;
 static COMPARING: Semaphore = Semaphore::const_new(4);
 /// Files and folders with their marks, apart from the comparisons that somebody
 /// has opened.
@@ -114,6 +118,20 @@ struct Rest {
     unreadable: usize,
 }
 
+impl Rest {
+    fn lacks_room(&self) -> bool {
+        let is_for_size = |why: &LeftOut| matches!(why, LeftOut::TooLarge | LeftOut::NoRoom);
+        self.unlisted > 0 || self.named.values().any(is_for_size)
+    }
+}
+
+/// Stands for a name where many are kept.
+fn hashed(name: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl Repository {
     async fn compare(&self, diff: &Comparison) -> Result<Vec<u8>, Error> {
         let mut heading = Heading::default();
@@ -162,9 +180,44 @@ impl Repository {
 
     /// Has Git compare the new files with `commit` too, except for the rest.
     async fn add_new_files(&self, commit: &str) -> Result<Rest, Error> {
+        let (mut new, mut rest) = self.new_files(&HashSet::new()).await?;
+        if rest.lacks_room() {
+            let lost = self.lost(commit).await?;
+            if !lost.is_empty() {
+                (new, rest) = self.new_files(&lost).await?;
+            }
+        }
+        let new: Vec<_> = new.iter().map(Vec::as_slice).collect();
+        self.add(&new).await?;
+        Ok(rest)
+    }
+
+    /// The files of `commit` that the index no longer has, by the [`hashed`]
+    /// names.
+    async fn lost(&self, commit: &str) -> Result<HashSet<u64>, Error> {
+        let mut args = DIFF.to_vec();
+        args.extend(["--no-renames", "--name-only", "-z"]);
+        args.extend(["--cached", "--diff-filter=D", commit, "--"]);
+        let mut lost = HashSet::new();
+        self.each(&args, 0, |name| {
+            if lost.len() < MAX_LOST {
+                lost.insert(hashed(name.strip_suffix(b"\0").unwrap_or(name)));
+            }
+        })
+        .await?;
+        Ok(lost)
+    }
+
+    /// The names of the files that the index does not have and Git compares, and
+    /// the rest. One of the `lost` is in the commit, so Git has to compare it
+    /// whatever its size, or it counts twice: as deleted and as new. If another
+    /// one has the same hash, Git compares that too.
+    async fn new_files(&self, lost: &HashSet<u64>) -> Result<(Vec<Vec<u8>>, Rest), Error> {
         let (mut new, mut rest) = (Vec::new(), Rest::default());
+        let mut free = MAX_NEW;
         let mut room = patch::CHANGES_BYTES as u64;
         let mut room_for_names = patch::NAMES_BYTES;
+        let mut room_for_lost = 16 * patch::NAMES_BYTES;
         let args = ["ls-files", "--others", "--exclude-standard", "-z", "--"];
         let take = |name: &[u8]| {
             let name = name.strip_suffix(b"\0").unwrap_or(name);
@@ -172,17 +225,22 @@ impl Repository {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 return;
             };
+            let is_lost = lost.contains(&hashed(name)) && name.len() <= room_for_lost;
             let left_out = if meta.is_dir() {
                 LeftOut::Repository
-            } else if meta.len() > patch::FILE_BYTES as u64 {
+            } else if !is_lost && meta.len() > patch::FILE_BYTES as u64 {
                 LeftOut::TooLarge
-            } else if new.len() == MAX_NEW || meta.len() > room {
+            } else if !is_lost && (free == 0 || meta.len() > room) {
                 LeftOut::NoRoom
             } else if !repository::readable(&path) {
                 // Git would give up on all of them.
                 LeftOut::Unreadable
             } else {
-                room -= meta.len();
+                if is_lost {
+                    room_for_lost -= name.len();
+                } else {
+                    (free, room) = (free - 1, room - meta.len());
+                }
                 return new.push(name.to_vec());
             };
             if rest.named.len() < MAX_FILES && name.len() <= room_for_names {
@@ -193,27 +251,7 @@ impl Repository {
             }
         };
         rest.unreadable = self.each(&args, 0, take).await?;
-        // One that was only taken out of the index is in the commit. Git has to
-        // compare it, or it counts twice: as deleted and as new.
-        let is_for_size = |why: &LeftOut| matches!(why, LeftOut::TooLarge | LeftOut::NoRoom);
-        if rest.named.values().any(is_for_size) {
-            let mut args = DIFF.to_vec();
-            args.extend(["--no-renames", "--name-only", "-z"]);
-            args.extend(["--cached", "--diff-filter=D", commit, "--"]);
-            self.each(&args, 0, |name| {
-                let name = name.strip_suffix(b"\0").unwrap_or(name);
-                if rest.named.get(name).is_some_and(is_for_size)
-                    && repository::readable(&self.layout.path(name))
-                {
-                    rest.named.remove(name);
-                    new.push(name.to_vec());
-                }
-            })
-            .await?;
-        }
-        let new: Vec<_> = new.iter().map(Vec::as_slice).collect();
-        self.add(&new).await?;
-        Ok(rest)
+        Ok((new, rest))
     }
 
     async fn summary(&self, base: Option<&str>) -> Result<Summary, Error> {

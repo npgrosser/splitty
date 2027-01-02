@@ -442,10 +442,14 @@ fn a_large_file_that_the_index_has_lost_counts_once() {
     assert_eq!(counted(), [(".gitignore".into(), 1, 0), gone, small]);
 }
 
-/// viewer-panes, Reading diffs: names without room are counted.
+/// viewer-panes, Reading diffs: names without room are counted, and a large file
+/// that the index has lost (the last one here) is none of them.
 #[test]
 fn the_names_of_new_files_have_a_bound_of_their_own() {
     let repo = Repo::new();
+    repo.commit("z", &"line\n".repeat(patch::FILE_BYTES / 5 + 1));
+    repo.git(&["checkout", "-q", "-b", "fix"]);
+    repo.git(&["rm", "-q", "--cached", "z"]);
     let folder = repo
         .root
         .join(["x"; 3].map(|part| part.repeat(250)).join("/"));

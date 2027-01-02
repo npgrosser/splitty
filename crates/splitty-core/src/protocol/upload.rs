@@ -406,10 +406,10 @@ fn hold(folder: &Path) -> Option<fs::File> {
         let mut options = fs::OpenOptions::new();
         options.read(true).custom_flags(flags).open(folder).ok()
     };
-    #[cfg(target_os = "linux")]
-    return open(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_vendor = "apple")]
     return open(nix::libc::O_DIRECTORY).or_else(|| open(nix::libc::O_SEARCH));
+    #[cfg(not(target_vendor = "apple"))]
+    return open(nix::libc::O_PATH | nix::libc::O_DIRECTORY);
 }
 
 impl Drop for Upload {
