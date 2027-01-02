@@ -246,6 +246,12 @@ impl Patch {
             {
                 file.new = name(path)?;
             }
+            // The only lines that say so of an empty file or a picture.
+            if line.starts_with("deleted file mode ") {
+                file.new = "/dev/null".into();
+            } else if line.starts_with("new file mode ") {
+                file.old = "/dev/null".into();
+            }
             file.left_out |= line.starts_with(LEFT_OUT);
             file.rows.push(Numbers::default());
             i += 1;
@@ -276,6 +282,20 @@ impl Patch {
                 i += 1;
             }
         }
+        // A file that has become one of another kind, such as a link, comes as
+        // deleted and then as new. Git counts it once.
+        files.dedup_by(|after, before| {
+            let is_one =
+                before.new == "/dev/null" && after.old == "/dev/null" && before.old == after.new;
+            if is_one {
+                before.new = std::mem::take(&mut after.new);
+                before.rows.append(&mut after.rows);
+                before.added += after.added;
+                before.removed += after.removed;
+                before.left_out |= after.left_out;
+            }
+            is_one
+        });
         (!files.is_empty()).then_some(Self { files })
     }
 
@@ -454,6 +474,37 @@ mod tests {
         assert_eq!(meta.files[2].name(), "hello there");
         let p = Patch::parse("--- /etc/example\n+++ ../other\n@@ -1 +1 @@\n-a\n+b").unwrap();
         assert_eq!(p.files[0].name(), "../other");
+    }
+
+    #[test]
+    fn a_file_of_another_kind_than_before_is_one() {
+        let was = "diff --git a/x b/x\ndeleted file mode 120000\nindex 1..0\n--- a/x\n\
+                   +++ /dev/null\n@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n";
+        let text = "diff --git a/x b/x\nnew file mode 100644\nindex 0..2\n--- /dev/null\n\
+                    +++ b/x\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+        let picture = "diff --git a/x b/x\nnew file mode 100644\nindex 0..2\n\
+                       Binary files /dev/null and b/x differ\n";
+        let other = text.replace("/x", "/y");
+        for (is, added) in [(text, 2), (picture, 0)] {
+            let whole = format!("{was}{is}{other}");
+            let patch = Patch::parse(&whole).unwrap();
+            let found: Vec<_> = (patch.files.iter())
+                .map(|file| (file.name(), file.added, file.removed))
+                .collect();
+            assert_eq!(found, [("x", added, 1), ("y", 2, 0)]);
+            let [file, next] = &patch.files[..] else {
+                panic!("{found:?}");
+            };
+            assert_eq!(file.rows.len(), (was.to_owned() + is).lines().count());
+            assert_eq!(next.first, file.rows.len());
+            assert_eq!(
+                patch.location(7, 7, Side::Old).unwrap().label(0),
+                "x:1 (old)"
+            );
+        }
+        // Several patches of a file, as in a mail, stay apart.
+        let twice = Patch::parse(&format!("{other}{other}")).unwrap();
+        assert_eq!(twice.files.len(), 2);
     }
 
     #[test]

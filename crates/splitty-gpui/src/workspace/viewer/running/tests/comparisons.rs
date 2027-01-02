@@ -85,6 +85,37 @@ fn started(v: &mut Viewer<'_>) -> Option<String> {
     }
 }
 
+/// Opens the list of branches and worktrees, for which the service is asked.
+fn open_list(v: &mut Viewer<'_>) {
+    v.choose("comparison-start", 4);
+    let asked = <[Sent; 1]>::try_from(sent(v));
+    let Ok([Sent::Asked(CheckoutQuestion::Choices { directory, reply })]) = asked else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(directory, "/w/fix");
+    let found = Choices {
+        branches: ["fix/#1", "develop", "origin/develop"]
+            .map(Into::into)
+            .into(),
+        worktrees: vec![Worktree {
+            path: "/w/next".into(),
+            branch: Some("feat/next".into()),
+        }],
+    };
+    reply.try_send(Ok(found)).unwrap();
+    v.draw();
+    assert!(v.is_shown("palette-panel"));
+}
+
+/// Takes what is found in it by typing.
+fn take(v: &mut Viewer<'_>, typed: &str) {
+    v.window.simulate_input(typed);
+    v.draw();
+    v.window.simulate_keystrokes("enter");
+    v.draw();
+    assert!(!v.is_shown("palette-panel"));
+}
+
 fn bounds(v: &mut Viewer<'_>, selector: &'static str) -> Bounds<Pixels> {
     v.window.debug_bounds(selector).expect(selector)
 }
@@ -115,35 +146,11 @@ fn a_comparison_of_a_branch_can_begin_elsewhere() {
             assert_eq!(started(v).as_deref(), base);
         }
 
-        // The list asks for the branches and worktrees of the folder.
-        let list = |v: &mut Viewer<'_>, typed: &str| {
-            v.choose("comparison-start", 4);
-            let asked = <[Sent; 1]>::try_from(sent(v));
-            let Ok([Sent::Asked(CheckoutQuestion::Choices { directory, reply })]) = asked else {
-                panic!("{asked:?}");
-            };
-            assert_eq!(directory, "/w/fix");
-            let found = Choices {
-                branches: ["fix/#1", "develop", "origin/develop"]
-                    .map(Into::into)
-                    .into(),
-                worktrees: vec![Worktree {
-                    path: "/w/next".into(),
-                    branch: Some("feat/next".into()),
-                }],
-            };
-            reply.try_send(Ok(found)).unwrap();
-            v.draw();
-            assert!(v.is_shown("palette-panel"));
-            v.window.simulate_input(typed);
-            v.draw();
-            v.window.simulate_keystrokes("enter");
-            v.draw();
-            assert!(!v.is_shown("palette-panel"));
-        };
-        list(v, "develop");
+        open_list(v);
+        take(v, "develop");
         assert_eq!(started(v).as_deref(), Some("develop"));
-        list(v, "/w/next");
+        open_list(v);
+        take(v, "/w/next");
         let opened = sent(v);
         assert!(
             matches!(opened.as_slice(), [Sent::Open(folder)] if folder == "/w/next"),
@@ -166,6 +173,62 @@ fn a_comparison_of_a_branch_can_begin_elsewhere() {
     });
 }
 
+/// viewer-panes, Comparisons From A Branch (The host comes back): what is listed
+/// is of the connection that was asked.
+#[test]
+fn a_list_from_before_the_host_was_away_starts_nothing() {
+    with_view(|window, view| {
+        let mut model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
+        let (screen, _) = model.ui_test_remote_terminal_fixture("vm1").unwrap();
+        model.select(model.lifecycle_token(), &screen).unwrap();
+        let host = screen.source_id();
+        let local = model.local_source().source_token().source_id();
+        let compares = move |view: &mut Workspace| {
+            let model = view.model.as_mut().unwrap();
+            for id in [local, host] {
+                model.ui_test_capabilities(id, &["branch-changes-v1"]);
+            }
+        };
+        let sent_commands = setup(window, &view, model);
+        let v = &mut Viewer {
+            window,
+            view,
+            sent: sent_commands,
+            settings: 0,
+            verify_inline: false,
+        };
+        let change = |v: &mut Viewer<'_>, change: &dyn Fn(&mut Workspace)| {
+            let view = v.view.clone();
+            v.window
+                .update(|_, cx| view.update(cx, |view, _| change(view)));
+        };
+        change(v, &compares);
+        v.change_screen(record(5, None));
+        let patch = format!("{}{}", heading(Some((3, 2))), file("a", 1, "a"));
+        v.arrive("1", &patch);
+        sent(v);
+        open_list(v);
+        change(v, &move |view| {
+            let model = view.model.as_mut().unwrap();
+            model.ui_test_reconnecting(host).unwrap();
+            model.ui_test_reached(host).unwrap();
+        });
+        change(v, &compares);
+        v.change_screen(record(6, None));
+        v.arrive("1", &patch);
+        sent(v);
+        take(v, "/w/next");
+        assert!(sent(v).is_empty());
+        v.window.update(|_, cx| {
+            let status = &v.view.read(cx).status;
+            assert!(status.contains("open the list again"), "{status}");
+        });
+        open_list(v);
+        take(v, "develop");
+        assert_eq!(started(v).as_deref(), Some("develop"));
+    });
+}
+
 /// viewer-panes, Comparisons From A Branch (Everything is merged, No common
 /// commit).
 #[test]
@@ -176,6 +239,9 @@ fn a_comparison_without_changes_offers_the_other_main_branch() {
         sent(v);
         v.click("comparison-other-0");
         assert_eq!(started(v).as_deref(), Some("origin/main"));
+        assert!(!v.is_shown("comparison-unreadable"));
+        v.arrive("2", &format!("{}Unreadable: 1\n", heading(Some((0, 4)))));
+        assert!(v.is_shown("comparison-unreadable"), "it is not clean");
 
         v.read(ViewerContent::Failed {
             code: "no_common_commit".into(),

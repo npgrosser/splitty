@@ -164,14 +164,19 @@ impl View {
         self.visible = Arc::new(rows);
     }
 
-    /// Leaves out the headers that name the file, where it is known anyway.
+    /// Leaves out the headers that name the file, where it is known anyway. One
+    /// that has become of another kind has two.
     pub(super) fn leave_out_names(&mut self, text: &str) {
         const NAMES: [&str; 4] = ["diff --git ", "index ", "--- ", "+++ "];
-        self.left_out = text
-            .lines()
-            .take_while(|line| !line.starts_with("@@"))
-            .enumerate()
-            .filter(|(_, line)| NAMES.iter().any(|name| line.starts_with(name)))
+        let file = self.patch.files.get(self.file);
+        let rows = file.into_iter().flat_map(|file| {
+            let lines = text.lines().skip(file.first);
+            file.rows.iter().zip(lines).enumerate()
+        });
+        self.left_out = rows
+            .filter(|(_, (numbers, line))| {
+                **numbers == Numbers::default() && NAMES.iter().any(|name| line.starts_with(name))
+            })
             .map(|(at, _)| at)
             .collect();
         self.lay_out();
@@ -804,6 +809,37 @@ mod tests {
                 Row::Pair(Some(5), None),
                 Row::Pair(Some(7), Some(7)),
                 Row::Pair(None, Some(8))
+            ]
+        );
+    }
+
+    /// Of a link that has become a file both are in view, and no name.
+    #[test]
+    fn the_changes_of_a_single_file_are_shown_without_its_names() {
+        let text = "* Unmerged path x\n\
+             diff --git a/x b/x\ndeleted file mode 120000\nindex 1..0\n--- a/x\n\
+             +++ /dev/null\n@@ -1 +0,0 @@\n-index \n\\ No newline at end of file\n\
+             diff --git a/x b/x\nnew file mode 100644\nindex 0..2\n--- /dev/null\n\
+             +++ b/x\n@@ -0,0 +1 @@\n+one\n";
+        let mut view = View::parse(text, None).unwrap();
+        view.leave_out_names(text);
+        let lines: Vec<_> = text.lines().skip(view.patch.files[0].first).collect();
+        let shown: Vec<_> = (view.visible.iter())
+            .map(|row| match row {
+                Row::Full(at) => lines[*at],
+                Row::Pair(..) => panic!("{row:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "deleted file mode 120000",
+                "@@ -1 +0,0 @@",
+                "-index ",
+                "\\ No newline at end of file",
+                "new file mode 100644",
+                "@@ -0,0 +1 @@",
+                "+one"
             ]
         );
     }

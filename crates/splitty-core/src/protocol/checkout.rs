@@ -85,6 +85,9 @@ pub struct Summary {
     pub files: usize,
     pub added: usize,
     pub removed: usize,
+    /// There can be more: not every folder could be read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

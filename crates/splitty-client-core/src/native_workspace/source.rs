@@ -1447,6 +1447,7 @@ impl SourceRuntime {
                         staged: false,
                         base,
                         branch: true,
+                        directory: None,
                     };
                     let result = self.client.submit_screen_op(&screen, &op);
                     if result.is_ok() {
@@ -2225,6 +2226,7 @@ impl SourceRuntime {
         let mut out = SourceEffects::default();
         self.files
             .expire(&self.client, self.owner, &mut out.updates);
+        self.checkouts.go_on(&self.client);
         self.catalog_requests.retain(|request_id, started| {
             if started.elapsed() < Duration::from_secs(15) { return true; }
             out.push(Update::PortCatalogResult { source: self.owner, request_id: *request_id, error: Some("Host did not confirm the change; reconnect to check its catalog before retrying".into()) });
@@ -4721,6 +4723,56 @@ mod tests {
         assert_eq!(of_branch(&shown)[0].0, pane);
         assert_eq!(compared(&shown).len(), 2);
         shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// mux-protocol, Questions About A Checkout: a service that has much to send
+    /// can lose an answer, and nothing else has to come then.
+    #[tokio::test]
+    async fn answers_that_are_lost_hold_up_no_other_question() {
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let mut window = WindowWorkspace::new(uuid::Uuid::new_v4());
+        let owner = window.lifecycle_token();
+        let id = window.admit_remote(owner, "ask.test").unwrap();
+        window.test_bind_remote_client(id, &client);
+        let token = window.source(id).unwrap().source_token();
+        window.confirm_ready(token).unwrap();
+        let mut source = SourceRuntime::new(client, token);
+        let (reply, mut answers) = mpsc::channel(3);
+        for _ in 0..3 {
+            let question = CheckoutQuestion::Summary {
+                directory: path.to_str().unwrap().into(),
+                base: None,
+                reply: reply.clone(),
+            };
+            source.checkouts.ask(&source.client, question);
+        }
+        source.checkouts.lose_answers();
+        let mut lost = 0;
+        let third = async {
+            // The service is done with the first two, which count for nothing.
+            while lost < 2 {
+                let event = source.client.next_event().await.unwrap().unwrap();
+                let failed = event.json().is_some_and(|it| it["type"] == "git.failed");
+                lost += usize::from(failed);
+                source.event(&mut window, Box::new(event)).unwrap();
+            }
+            loop {
+                source.reconcile(&mut window).unwrap();
+                if let Ok(answer) = answers.try_recv() {
+                    return answer;
+                }
+                let event = source.client.next_event().await.unwrap().unwrap();
+                source.event(&mut window, Box::new(event)).unwrap();
+            }
+        };
+        let limit = std::time::Duration::from_secs(15);
+        let answer = tokio::time::timeout(limit, third).await.expect("an answer");
+        assert_eq!(answer.unwrap_err(), "not_found");
+        source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);
     }

@@ -5,7 +5,7 @@
 //! object directory of its own. Of the configuration it gets the format and
 //! how the working tree is written. Includes, hooks, attributes from info/,
 //! remotes and helpers stay out.
-use super::Error;
+use super::{patch, Error};
 use sha2::{Digest, Sha256};
 use splitty_core::mux::diff::branch_name_is_valid;
 use splitty_core::protocol::changes::Fork;
@@ -14,8 +14,9 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::task::JoinHandle;
 
 const MAX_INDEX: u64 = 64 * 1024 * 1024;
 const MAX_SETTINGS: u64 = 1024 * 1024;
@@ -45,9 +46,9 @@ fn open(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
     }
 }
 
-/// Whether the file at `path` can be read, and its size.
-pub(super) fn readable(path: &Path) -> Option<u64> {
-    open(path).ok().map(|(_, meta)| meta.len())
+/// Whether Git can read what is at `path`. Of a link that is where it leads.
+pub(super) fn readable(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file() || open(path).is_ok())
 }
 
 fn open_if_any(path: &Path, limit: u64) -> Result<Option<fs::File>, Error> {
@@ -77,29 +78,31 @@ fn snapshot(src: &Path, dst: &Path, limit: u64) -> Result<(), Error> {
 }
 
 /// Copies the file that holds most of a split index. The index names it by its
-/// hash. Git renews the time of that file, so a link to it would not do.
+/// hash, and those of earlier ones stay beside it for weeks. Git renews the time
+/// of that file, so a link to it would not do.
 fn snapshot_shared_index(git: &Path, private: &Path) -> Result<(), Error> {
-    let mut shared = Vec::new();
-    for entry in fs::read_dir(git).map_err(|_| Error::Git)?.flatten() {
-        let name = entry.file_name().into_string().unwrap_or_default();
-        let hash = name.strip_prefix("sharedindex.").map(hex::decode);
-        if let Some(Ok(hash)) = hash.filter(|_| shared.len() < 64) {
-            shared.push((name, hash));
-        }
-    }
-    if shared.is_empty() {
+    let is_shared = |file: fs::DirEntry| {
+        let name = file.file_name();
+        name.as_encoded_bytes().starts_with(b"sharedindex.")
+    };
+    let mut files = fs::read_dir(git).map_err(|_| Error::Git)?.flatten();
+    if !files.any(is_shared) {
         return Ok(());
     }
     let index = fs::read(private.join("index")).map_err(|_| Error::Git)?;
     let named = (index.windows(4).enumerate())
         .filter(|(_, part)| part == b"link")
-        .find_map(|(at, _)| {
+        .filter_map(|(at, _)| {
             // The name of the extension and its size come before the hash.
-            let hash = index.get(at + 8..)?;
-            shared.iter().find(|(_, known)| hash.starts_with(known))
-        });
+            let (size, data) = index.get(at + 4..)?.split_first_chunk()?;
+            data.get(..usize::try_from(u32::from_be_bytes(*size)).ok()?)
+        })
+        .flat_map(|data| [data.get(..20), data.get(..32)])
+        .flatten()
+        .map(|hash| format!("sharedindex.{}", hex::encode(hash)))
+        .find(|name| git.join(name).exists());
     match named {
-        Some((name, _)) => snapshot(&git.join(name), &private.join(name), MAX_INDEX),
+        Some(name) => snapshot(&git.join(&name), &private.join(&name), MAX_INDEX),
         None => Ok(()),
     }
 }
@@ -334,6 +337,48 @@ impl Layout {
     }
 }
 
+/// The next piece of `input` up to `end` and with it, of which `limit` bytes are
+/// kept. There is none at the end.
+async fn next(
+    input: &mut (impl AsyncBufRead + Unpin),
+    end: u8,
+    limit: usize,
+    piece: &mut Vec<u8>,
+) -> io::Result<bool> {
+    piece.clear();
+    let mut found = false;
+    loop {
+        let bytes = input.fill_buf().await?;
+        if bytes.is_empty() {
+            return Ok(found);
+        }
+        found = true;
+        let at = bytes.iter().position(|byte| *byte == end);
+        let bytes = &bytes[..at.map_or(bytes.len(), |at| at + 1)];
+        piece.extend_from_slice(&bytes[..bytes.len().min(limit - piece.len())]);
+        let read = bytes.len();
+        input.consume(read);
+        if at.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// How many folders Git complains that it cannot read. It passes over them, and
+/// succeeds. This reads on to the end, so that Git never waits for a reader.
+async fn unreadable(complaints: ChildStderr) -> usize {
+    const UNREADABLE: &[u8] = b"warning: could not open directory ";
+    let mut complaints = BufReader::new(complaints);
+    let (mut line, mut count) = (Vec::new(), 0);
+    while let Ok(true) = next(&mut complaints, b'\n', UNREADABLE.len(), &mut line).await {
+        count += usize::from(line == UNREADABLE);
+    }
+    count
+}
+
+/// Git at work: its output, and what comes of [`unreadable`].
+type Running = (Child, ChildStdout, JoinHandle<usize>);
+
 /// A repository with the private files that Git runs on.
 pub(super) struct Repository {
     pub(super) layout: Layout,
@@ -399,7 +444,7 @@ impl Repository {
         self.private.path().join(name)
     }
 
-    fn start(&self, args: &[&str], input: Stdio) -> Result<(Child, ChildStdout), Error> {
+    fn start(&self, args: &[&str], input: Stdio) -> Result<Running, Error> {
         let mut child = Command::new("git")
             .current_dir(&self.layout.root)
             .env_clear()
@@ -428,13 +473,14 @@ impl Repository {
             ])
             .args(args)
             .stdin(input)
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| Error::Git)?;
         let output = child.stdout.take().ok_or(Error::Git)?;
-        Ok((child, output))
+        let complaints = child.stderr.take().ok_or(Error::Git)?;
+        Ok((child, output, tokio::spawn(unreadable(complaints))))
     }
 
     /// All of an output that is at most `limit` bytes long.
@@ -445,14 +491,15 @@ impl Repository {
         }
     }
 
-    /// The first `limit` bytes of the output, and whether that is all of it.
+    /// The first `limit` bytes of the output, and whether that is everything.
+    /// It is not where a folder cannot be read.
     pub(super) async fn run_up_to(
         &self,
         args: &[&str],
         limit: u64,
         input: Stdio,
     ) -> Result<(Vec<u8>, bool), Error> {
-        let (mut child, output) = self.start(args, input)?;
+        let (mut child, output, unreadable) = self.start(args, input)?;
         let mut data = Vec::new();
         output
             .take(limit + 1)
@@ -467,38 +514,36 @@ impl Repository {
         if !child.wait().await.is_ok_and(|s| s.success()) {
             return Err(Error::Git);
         }
-        Ok((data, true))
+        Ok((data, matches!(unreadable.await, Ok(0))))
     }
 
-    /// Hands the output on piece by piece, each up to `end` and with it. Nothing
-    /// but the piece is kept.
+    /// Hands the output on piece by piece, each up to `end` and with it, and
+    /// answers with how many folders Git could not read. Nothing but the piece
+    /// is kept, and of one that is too large for a patch only so much that it
+    /// still is.
     pub(super) async fn each(
         &self,
         args: &[&str],
         end: u8,
         mut take: impl FnMut(&[u8]),
-    ) -> Result<(), Error> {
-        let (mut child, output) = self.start(args, Stdio::null())?;
+    ) -> Result<usize, Error> {
+        const LIMIT: usize = patch::FILE_BYTES + 1;
+        let (mut child, output, unreadable) = self.start(args, Stdio::null())?;
         let mut output = BufReader::with_capacity(64 * 1024, output);
         let mut piece = Vec::new();
-        loop {
-            piece.clear();
-            let read = output.read_until(end, &mut piece).await;
-            if read.map_err(|_| Error::Git)? == 0 {
-                break;
-            }
+        while (next(&mut output, end, LIMIT, &mut piece).await).map_err(|_| Error::Git)? {
             take(&piece);
         }
         if !child.wait().await.is_ok_and(|s| s.success()) {
             return Err(Error::Git);
         }
-        Ok(())
+        unreadable.await.map_err(|_| Error::Git)
     }
 
     /// The one line that Git answers, or none where it answers with 1 because it
     /// has found nothing.
     pub(super) async fn ask(&self, args: &[&str]) -> Result<Option<String>, Error> {
-        let (mut child, output) = self.start(args, Stdio::null())?;
+        let (mut child, output, _) = self.start(args, Stdio::null())?;
         let mut line = String::new();
         output
             .take(MAX_SMALL)
@@ -558,6 +603,16 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn of_a_long_piece_only_the_beginning_is_kept() {
+        let mut input = BufReader::with_capacity(4, &b"a long one\n\nnext\nend"[..]);
+        let (mut piece, mut found) = (Vec::new(), Vec::new());
+        while next(&mut input, b'\n', 6, &mut piece).await.unwrap() {
+            found.push(String::from_utf8(piece.clone()).unwrap());
+        }
+        assert_eq!(found, ["a long", "\n", "next\n", "end"]);
+    }
 
     #[test]
     fn only_refs_are_followed() {

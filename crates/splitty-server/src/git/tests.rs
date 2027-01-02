@@ -2,6 +2,7 @@ use super::testing::{ask, Repo};
 use super::*;
 use splitty_core::mux::diff::Patch as Read;
 use splitty_core::mux::diff::Since as Left;
+use std::sync::Arc;
 
 fn branch(directory: &Path, base: Option<&str>) -> Comparison {
     Comparison {
@@ -171,7 +172,7 @@ async fn a_review_names_the_top_folder_of_its_checkout() {
     let opened = async |directory: &Path, branch: bool| {
         let source = serde_json::json!({"kind":"diff","directory":directory,"branch":branch});
         let mut op = serde_json::json!({"type":"open_viewer","source":source});
-        at_top(&mut op).await;
+        at_top(&mut op, &Store::new()).await;
         PathBuf::from(op["source"]["directory"].as_str().unwrap())
     };
     let inside = repo.root.join("src/deep");
@@ -312,6 +313,10 @@ fn a_comparison_holds_all_work_and_leaves_no_trace() {
 
     // Git renews the time of the shared part of such an index when it reads it.
     repo.git(&["update-index", "--split-index"]);
+    // The shared parts of earlier ones stay for weeks.
+    for at in 0..1000 {
+        repo.write(&format!(".git/sharedindex.{at:040}"), "");
+    }
     let before = repo.kept();
     let (_, text) = compared(&repo.root, None).unwrap();
     let found = ask(|| summary(repo.root.to_str().unwrap(), None)).unwrap();
@@ -368,6 +373,118 @@ fn a_comparison_holds_all_work_and_leaves_no_trace() {
         assert!(marked.contains(&name), "{name}");
     }
     assert!(!marked.contains(&"ignored"));
+}
+
+/// viewer-panes, Reading diffs (A folder that cannot be read). Git passes over it
+/// and succeeds.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_told() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    repo.write("closed/new", "1\n");
+    let closed = repo.root.join("closed");
+    let mode = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0);
+    // Whoever may read everything has no such folder.
+    let all_readable = fs::read_dir(&closed).is_ok();
+    let directory = repo.root.to_str().unwrap();
+    let unstaged = Comparison {
+        directory: directory.into(),
+        ..Default::default()
+    };
+    let headings = [branch(&repo.root, None), unstaged].map(|comparison| {
+        let patch = ask(|| compare(&comparison)).unwrap();
+        Heading::read(std::str::from_utf8(&patch).unwrap())
+    });
+    let found = ask(|| summary(directory, None)).unwrap();
+    let marks = [None, Some(&Fork::default())].map(|since| {
+        let changes = ask(|| folder_changes(directory, since)).unwrap();
+        (changes.entries.len(), changes.incomplete)
+    });
+    mode(0o755);
+    if all_readable {
+        return;
+    }
+    for (heading, is_all) in headings {
+        assert_eq!((heading.unreadable, is_all), (1, true));
+    }
+    assert_eq!((found.files, found.incomplete), (0, true));
+    assert_eq!(marks, [(0, true); 2]);
+    // In the open nothing is missing.
+    let found = ask(|| summary(directory, None)).unwrap();
+    assert_eq!((found.files, found.incomplete), (1, false));
+}
+
+/// viewer-panes, Reading diffs (A large file that the index has lost).
+#[test]
+fn a_large_file_that_the_index_has_lost_counts_once() {
+    let repo = Repo::new();
+    let large = "line\n".repeat(patch::FILE_BYTES / 5 + 1);
+    repo.commit("large", &large);
+    repo.git(&["checkout", "-q", "-b", "fix"]);
+    repo.git(&["rm", "-q", "--cached", "large"]);
+    repo.write("small", "1\n");
+    let counted = || {
+        let (_, text) = compared(&repo.root, None).unwrap();
+        let found = ask(|| summary(repo.root.to_str().unwrap(), None)).unwrap();
+        assert_eq!(files(&text).len(), found.files);
+        files(&text)
+    };
+    let small = ("small".to_owned(), 1, 0);
+    let only = std::slice::from_ref(&small);
+    assert_eq!(counted(), only, "the large one is as it was");
+    repo.write("large", large + "more\n");
+    assert_eq!(counted(), [("large".into(), 1, 0), small.clone()]);
+    // For everybody else it is gone, once it is ignored here.
+    repo.write(".gitignore", "large\n");
+    let gone = ("large".to_owned(), 0, 0);
+    assert_eq!(counted(), [(".gitignore".into(), 1, 0), gone, small]);
+}
+
+/// viewer-panes, Reading diffs: names without room are counted.
+#[test]
+fn the_names_of_new_files_have_a_bound_of_their_own() {
+    let repo = Repo::new();
+    let folder = repo
+        .root
+        .join(["x"; 3].map(|part| part.repeat(250)).join("/"));
+    fs::create_dir_all(&folder).unwrap();
+    let count = patch::NAMES_BYTES / 750;
+    for at in 0..count {
+        let file = fs::File::create(folder.join(at.to_string())).unwrap();
+        file.set_len(patch::FILE_BYTES as u64 + 1).unwrap();
+    }
+    let (_, text) = compared(&repo.root, None).unwrap();
+    let (heading, _) = Heading::read(&text);
+    let named = files(&text).len();
+    assert!(heading.unlisted > 0 && named > 1000);
+    assert_eq!(named + heading.unlisted, count);
+    let found = ask(|| summary(repo.root.to_str().unwrap(), None)).unwrap();
+    assert_eq!(found.files, count);
+}
+
+/// access-control, Read-only comparisons: looking for the repository counts.
+#[test]
+fn nothing_is_looked_for_without_room() {
+    static FULL: Semaphore = Semaphore::const_new(0);
+    let find = || -> Result<Layout, Error> { unreachable!("there is no room") };
+    let refused = ask(|| within(&FULL, find, async |_| Ok(())));
+    assert_eq!(refused, Err(Error::Busy));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_system_that_hangs_keeps_its_slot_and_holds_nobody_up() {
+    let slots = Arc::new(Semaphore::new(1));
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    let (answers, hangs) = std::sync::mpsc::channel::<()>();
+    let asked = tokio::spawn(in_time(slot, move || hangs.recv()));
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(20)).await;
+    assert_eq!(asked.await.unwrap(), Err(Error::TimedOut));
+    assert_eq!(slots.available_permits(), 0);
+    drop(answers);
+    let _free = slots.acquire().await.unwrap();
 }
 
 /// viewer-panes, Changes Since The Last Commit (Since the branch began).
@@ -463,7 +580,9 @@ fn choices_are_the_latest_branches_and_the_other_worktrees() {
     repo.git(&["update-ref", "refs/remotes/origin/newer", "newer~1"]);
     let head = "refs/remotes/origin/HEAD";
     repo.git(&["symbolic-ref", head, "refs/remotes/origin/newer"]);
-    repo.git(&["update-ref", "refs/heads/a\u{202e}b", "newer"]);
+    for unsafe_name in ["a\u{202e}b", "a\u{61c}b"] {
+        repo.git(&["update-ref", &format!("refs/heads/{unsafe_name}"), "newer"]);
+    }
     let (one, two) = (repo.beside("one"), repo.beside("two"));
     for (path, branch) in [(&one, "first"), (&two, "second")] {
         let path = path.to_str().unwrap();
@@ -498,6 +617,11 @@ fn choices_are_the_latest_branches_and_the_other_worktrees() {
     assert_eq!(named(&main)[1], named(&of(&repo.root))[1]);
     std::fs::remove_dir_all(&one).unwrap();
     assert_eq!(named(&of(&repo.root)), linked[1..]);
+    // Nor is another repository in its place the one that was there.
+    std::fs::rename(&two, repo.beside("moved")).unwrap();
+    std::fs::create_dir(&two).unwrap();
+    repo.git_in(&two, &["init", "-q"]);
+    assert_eq!(named(&of(&repo.root)), []);
 
     // Worktrees of a bare repository have no main one beside them.
     let bare = repo.beside("bare/.git");

@@ -361,6 +361,10 @@ pub enum ScreenOp {
         base: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         branch: bool,
+        /// The folder of the comparison, with `branch` the top one of its
+        /// checkout. The service fills it in, whatever a client has sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
     },
 
     /// Add annotations to a viewer pane, or replace those with the same ID in

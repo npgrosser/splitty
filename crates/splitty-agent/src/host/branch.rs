@@ -1,6 +1,7 @@
 //! Which branch is checked out in a folder. Git's own files say so, and no
 //! program runs for it: a repository can name programs that Git would start.
 use super::*;
+use splitty_core::mux::is_invisible;
 use splitty_core::pty::plain_title;
 use std::fs::File;
 use std::io::Read;
@@ -70,7 +71,8 @@ fn of(folder: &Path) -> Option<Checkout> {
         None if commit(&head) => root.file_name()?.to_str()?,
         None => return None,
     };
-    let name = plain_title(name);
+    // Unlike a title, a name has no use for characters that nobody sees.
+    let name = plain_title(&name.replace(is_invisible, ""));
     (!name.is_empty()).then_some(Checkout {
         name,
         detached: branch.is_none(),
@@ -228,10 +230,11 @@ mod tests {
         // Git passes by a folder of this name that holds no repository.
         fs::create_dir_all(at("outer/odd/.git/info")).expect("folder");
         assert_eq!(of(&at("outer/odd")).expect("branch").name, "main");
-        // The name is shown as it is, without what would change the line.
+        // The name is shown as it is, without what would change the line or what
+        // nobody sees.
         write(
             &at("odd/.git/HEAD"),
-            "ref: refs/heads/a\u{202e}b\u{1b}[31mc\n",
+            "ref: refs/heads/a\u{202e}\u{61c}\u{200b}b\u{1b}[31mc\n",
         );
         assert_eq!(of(&at("odd")).expect("branch").name, "ab[31mc");
         let long = format!("ref: refs/heads/{}", "ö".repeat(900));

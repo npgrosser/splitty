@@ -124,7 +124,11 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
             staged,
             base,
             branch,
-        } => other_comparison(state, pane_id, *staged, base.clone(), *branch).map(|_| ()),
+            directory,
+        } => {
+            let (base, directory) = (base.clone(), directory.clone());
+            other_comparison(state, pane_id, *staged, base, *branch, directory).map(|_| ())
+        }
         ScreenOp::PutAnnotations {
             pane_id,
             annotations,
@@ -214,9 +218,8 @@ fn validate_open_viewer(
 
 /// Whether a viewer pane may name the file at `path`: absolute, at most
 /// [`VIEWER_PATH_LIMIT`] bytes long, and without a leading `//`, a backslash,
-/// a `.` or `..` segment, control characters or the invisible formatting
-/// characters U+200B..U+200F, U+202A..U+202E, U+2060..U+206F and U+FEFF.
-/// The paths of editor requests follow the same rules.
+/// a `.` or `..` segment, control characters or formatting characters that are
+/// [invisible](is_invisible). The paths of editor requests follow the same rules.
 pub fn viewer_path_is_valid(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
@@ -259,12 +262,13 @@ pub fn is_picture(path: &str) -> bool {
     })
 }
 
-/// Formatting characters that a reader does not see: U+200B..U+200F,
+/// Formatting characters that a reader does not see: U+061C, U+200B..U+200F,
 /// U+202A..U+202E, U+2060..U+206F and U+FEFF.
-pub(super) fn is_invisible(c: char) -> bool {
+pub fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200b}'..='\u{200f}'
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
             | '\u{feff}'
@@ -290,6 +294,7 @@ pub(super) fn other_comparison(
     staged: bool,
     base: Option<String>,
     branch: bool,
+    directory: Option<String>,
 ) -> Result<Comparison, MuxError> {
     let viewer = held_viewer(state, pane_id)?;
     let ViewerSource::Text {
@@ -304,7 +309,7 @@ pub(super) fn other_comparison(
         return Err(MuxError::ReviewWaitBusy(pane_id.clone()));
     }
     let other = Comparison {
-        directory: shown.directory.clone(),
+        directory: directory.unwrap_or_else(|| shown.directory.clone()),
         staged,
         base,
         branch,

@@ -43,17 +43,16 @@ impl Questions {
         let sender = self.sender.clone();
         tokio::spawn(async move {
             let budget = sender.context().budget;
-            let work = tokio::task::spawn_blocking(move || {
+            let work = git::in_time(permit, move || {
                 let output = usize::try_from(git::OUTPUT_BYTES).map_err(|_| Code::Busy)?;
                 let _output = budget.reserve(output, false).map_err(|_| Code::Busy)?;
                 answer(question)
             });
-            let answer = work.await.unwrap_or(Err(Code::Git));
+            let answer = work.await.unwrap_or_else(|error| Err(error.into()));
             send(
                 &sender,
                 &answer.unwrap_or_else(|code| failed(request_id, code)),
             );
-            drop(permit);
         });
     }
 }

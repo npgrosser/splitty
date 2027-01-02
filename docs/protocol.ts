@@ -290,8 +290,9 @@ interface GitComparison {
    * the one that refs/remotes/origin/HEAD names, local and of origin, else main
    * and master, else in a linked worktree the branch of the main checkout. On
    * one of them, without any, and with base "HEAD", compare with the last
-   * commit. New files count with their content. Only operations have it here:
-   * in a record it is beside `diff` (ViewerSource). */
+   * commit. New files count with their content. The record then names the top
+   * folder of the checkout. Only operations have `branch` here: in a record it
+   * is beside `diff` (ViewerSource). */
   branch?: boolean;
 }
 
@@ -330,7 +331,11 @@ type ViewerSource =
       /** GitComparison.branch. It is beside `diff` because earlier versions
        * refuse a record with a field there that they do not know. They ignore
        * it here and show an ordinary comparison. */
-      branch?: true };
+      branch?: true;
+      /** GitComparison.base instead of the one in `diff`, for a name that
+       * earlier versions do not compare with: longer than 128 bytes, or with
+       * other characters than ASCII letters, digits and - . _ / ~ ^. */
+      base?: string };
 
 /**
  * A document as `open_viewer` names it: as in the record, but a page is a kind
@@ -1701,7 +1706,8 @@ interface OpenViewerOp {
 /**
  * Compare something else in a comparison pane (servers with
  * "branch-changes-v1"). `staged`, `base` and `branch` replace those of the
- * pane as a whole; its directory stays, as another worktree is another review.
+ * pane as a whole; its directory stays, as another worktree is another review,
+ * or with `branch` becomes the top folder of its checkout.
  * The pane keeps its annotations and gets a raised `revision` and the title of
  * the new comparison. Only a window sends it, over a client connection; POST
  * /api/mux/op answers 400. Refused, with mux.op_failed naming the pane, for a
@@ -2948,12 +2954,14 @@ export type FileServerMessage =
 // A patch holds at most 8 MiB, 200,000 lines and 5,000 files. In place of the
 // changes of a file with more than 2 MiB of them, or without room, stands the
 // line "Not shown: " with the reason. New files without content, as in
-// comparisons without `branch`, are lines "Untracked: " with the name. Before
-// the first file there can be these lines (branch-changes-v1): "Branch: " with
-// the name, "Since: " with the other branch and the commit, "Commits: " and
-// "Behind: " with the numbers of CheckoutStanding, an "Other: " for each of its
-// others, and "Unlisted: " with the number of changed files that have no room
-// even for their names.
+// comparisons without `branch`, are lines "Untracked: " with the name. A
+// carriage return or a NUL within a line stands there as U+240D or U+2400.
+// Before the first file there can be these lines (branch-changes-v1):
+// "Branch: " with the name, "Since: " with the other branch and the commit,
+// "Commits: " and "Behind: " with the numbers of CheckoutStanding, an "Other: "
+// for each of its others, "Unlisted: " with the number of changed files that
+// have no room even for their names, and "Unreadable: " with the number of
+// folders that cannot be read, whose new files are missing.
 // viewer-folders-v1. One scan of at most 2,048 children and 384 KiB of
 // valid names. The listing is a single JSON document in a viewer.chunk,
 // version l- followed by the hex SHA-256 of that JSON. Size is in bytes.
@@ -2984,7 +2992,8 @@ export type ViewerFileChange = {
   patch?: string;
 };
 /** At most 2,048 files and 384 KiB of names, relative to the folder. A path
- * ending in a slash is an untracked repository of its own. */
+ * ending in a slash is an untracked repository of its own. Incomplete also
+ * where a folder cannot be read. */
 export type ViewerFolderChanges = {
   entries: { path: string; status: Exclude<ViewerChangeStatus, "unchanged"> }[];
   incomplete: boolean;
@@ -3113,7 +3122,9 @@ export type CheckoutClientMessage =
   | { type: "git.summary"; requestId: string; directory: string; base?: string }
   | { type: "git.choices"; requestId: string; directory: string };
 export type CheckoutServerMessage =
-  | ({ type: "git.summarized"; requestId: string; files: number; added: number; removed: number } & CheckoutStanding)
+  | ({ type: "git.summarized"; requestId: string; files: number; added: number; removed: number;
+      /** A folder cannot be read, so there can be more. */
+      incomplete?: true } & CheckoutStanding)
   | { type: "git.listed"; requestId: string; branches: string[];
       /** Those of the repository apart from the one asked about. */
       worktrees: { path: string; branch?: string }[] }

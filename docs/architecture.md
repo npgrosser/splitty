@@ -1704,10 +1704,13 @@ directory of its own too, `fork.rs` takes the nearest of the main branches and t
 have, and `patch.rs` writes the result with a heading that names both, and names a file whose changes
 have no room. New files go into the private index with the ID of the empty file, so Git compares them
 like any other and writes no object. `worktrees.rs` reads the other checkouts from Git's own files. In the
-record `branch` stands beside `diff`, because earlier versions refuse unknown fields within it. An
-operation that opens such a review gets the top folder of the checkout before it reaches the reducer
-(`git::at_top`), and `set_comparison` changes what a pane compares while its annotations stay.
+record `branch` stands beside `diff`, because earlier versions refuse unknown fields within it, and so
+does the name of a branch that they would not compare with. `set_comparison` changes what a pane
+compares while its annotations stay. Like an operation that opens such a review it gets the top folder of
+the checkout before it reaches the reducer (`git::at_top`).
 `git.summary` and `git.choices` (`client_session/checkout.rs`) answer about a folder without a pane.
+Whoever waits for Git or for a file system hears after fifteen seconds that it takes too long
+(`git::in_time`), while the work keeps its place among those at once until it ends.
 
 In the window `workspace/viewer/checkout.rs` says what is compared and leads to other starts, for a
 review through its record and for the marks of an explorer in that pane alone. The chat asks for the

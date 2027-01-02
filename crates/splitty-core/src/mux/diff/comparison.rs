@@ -94,9 +94,10 @@ pub fn branch_name_is_valid(name: &str) -> bool {
 /// The comparison of a record: `diff`, and `branch` beside it. Services and
 /// clients that do not know `branch` refuse unknown fields within `diff`, and
 /// with them the record and the whole workspace. This way they read it, and
-/// show an ordinary comparison.
+/// show an ordinary comparison. They also refuse to compare with a base that is
+/// no name of a commit, so a branch of another name is beside `diff` too.
 pub(in crate::mux) mod record {
-    use super::Comparison;
+    use super::{commit_name_is_valid, Comparison};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     /// A later version may add to this without the same trouble.
@@ -109,35 +110,47 @@ pub(in crate::mux) mod record {
         base: Option<String>,
     }
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Default, Serialize, Deserialize)]
     struct Recorded {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<Diff>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         branch: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     }
 
     pub(in crate::mux) fn serialize<S: Serializer>(
         diff: &Option<Comparison>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let branch = diff.as_ref().is_some_and(|diff| diff.branch);
-        let diff = diff.clone().map(|diff| Diff {
-            directory: diff.directory,
-            staged: diff.staged,
-            base: diff.base,
-        });
-        Recorded { diff, branch }.serialize(serializer)
+        let mut record = Recorded::default();
+        if let Some(diff) = diff.clone() {
+            let (inside, beside) = match diff.base {
+                Some(name) if !commit_name_is_valid(&name) => (None, Some(name)),
+                name => (name, None),
+            };
+            record = Recorded {
+                diff: Some(Diff {
+                    directory: diff.directory,
+                    staged: diff.staged,
+                    base: inside,
+                }),
+                branch: diff.branch,
+                base: beside,
+            };
+        }
+        record.serialize(serializer)
     }
 
     pub(in crate::mux) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Comparison>, D::Error> {
-        let Recorded { diff, branch } = Recorded::deserialize(deserializer)?;
+        let Recorded { diff, branch, base } = Recorded::deserialize(deserializer)?;
         Ok(diff.map(|diff| Comparison {
             directory: diff.directory,
             staged: diff.staged,
-            base: diff.base,
+            base: base.or(diff.base),
             branch,
         }))
     }
@@ -203,6 +216,8 @@ pub struct Heading {
     pub standing: Standing,
     /// Changed files that the patch has no room to name.
     pub unlisted: usize,
+    /// Folders that could not be read. What is new in them is missing.
+    pub unreadable: usize,
 }
 
 const BRANCH: &str = "Branch: ";
@@ -211,6 +226,7 @@ const COMMITS: &str = "Commits: ";
 const BEHIND: &str = "Behind: ";
 const OTHER: &str = "Other: ";
 const UNLISTED: &str = "Unlisted: ";
+const UNREADABLE: &str = "Unreadable: ";
 
 impl Heading {
     pub fn write(&self) -> String {
@@ -229,8 +245,10 @@ impl Heading {
         for other in &self.standing.others {
             line(OTHER, other);
         }
-        if self.unlisted > 0 {
-            line(UNLISTED, &self.unlisted);
+        for (name, count) in [(UNLISTED, self.unlisted), (UNREADABLE, self.unreadable)] {
+            if count > 0 {
+                line(name, &count);
+            }
         }
         text
     }
@@ -269,6 +287,8 @@ impl Heading {
                 }
             } else if let Some(count) = line.strip_prefix(UNLISTED) {
                 found.unlisted = count.parse().unwrap_or_default();
+            } else if let Some(count) = line.strip_prefix(UNREADABLE) {
+                found.unreadable = count.parse().unwrap_or_default();
             } else {
                 break;
             }
@@ -318,6 +338,7 @@ mod tests {
             "a\nb",
             "a\u{202e}b",
             "a\u{200b}b",
+            "a\u{61c}b",
             ".a",
             "a/.b",
             "a.lock",
@@ -382,6 +403,22 @@ mod tests {
             pub base: Option<String>,
         }
 
+        impl Comparison {
+            /// What such a service compares with. It refuses the rest.
+            pub fn is_valid(&self) -> bool {
+                self.base.as_deref().is_none_or(|base| {
+                    !self.staged
+                        && !base.is_empty()
+                        && base.len() <= 128
+                        && !base.starts_with(['-', '/'])
+                        && !base.contains("..")
+                        && base
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_./~^".contains(&c))
+                })
+            }
+        }
+
         #[derive(Debug, Deserialize, PartialEq)]
         #[serde(tag = "kind", rename_all = "snake_case")]
         pub enum ViewerSource {
@@ -412,21 +449,32 @@ mod tests {
     /// workspace).
     #[test]
     fn earlier_versions_read_the_record_as_an_ordinary_comparison() {
-        for base in [None, Some("develop"), Some("fix/#12-Übung")] {
+        let long = "a".repeat(129);
+        // They compare with a branch whose name they take, else with the index.
+        for (base, known) in [
+            (None, None),
+            (Some("develop"), Some("develop")),
+            (Some("fix/#12"), None),
+            (Some("Übung"), None),
+            (Some(long.as_str()), None),
+        ] {
             let comparison = branch(base);
+            assert!(comparison.is_valid());
             let record = serde_json::to_value(comparison.clone().source()).unwrap();
             let read: earlier::ViewerSource = serde_json::from_value(record.clone()).unwrap();
+            let expected = earlier::Comparison {
+                directory: comparison.directory.clone(),
+                staged: false,
+                base: known.map(str::to_owned),
+            };
+            assert!(expected.is_valid());
             assert_eq!(
                 read,
                 earlier::ViewerSource::Text {
                     title: comparison.title(),
                     text: String::new(),
                     page: false,
-                    diff: Some(earlier::Comparison {
-                        directory: comparison.directory.clone(),
-                        staged: false,
-                        base: base.map(str::to_owned),
-                    }),
+                    diff: Some(expected),
                 }
             );
             // The record itself loses nothing.
@@ -470,6 +518,7 @@ mod tests {
                 others: vec!["origin/main".into()],
             },
             unlisted: 7,
+            unreadable: 2,
         };
         assert!(whole.standing.is_valid());
         assert_eq!(Heading::read(&whole.write()), (whole.clone(), true));
@@ -479,7 +528,8 @@ mod tests {
         assert_eq!(Heading::default().write(), "");
         // A host can write anything there.
         let hostile = format!(
-            "Branch: a\u{202e}b\nSince: main {commit}x\nCommits: 9\nOther: -x\nUnlisted: -1\n"
+            "Branch: a\u{202e}b\nSince: main {commit}x\nCommits: 9\nOther: -x\nUnlisted: -1\n\
+             Unreadable: x\n"
         );
         assert_eq!(Heading::read(&hostile), (Heading::default(), true));
         let many = "Other: b\n".repeat(MAX_OTHERS + 1);

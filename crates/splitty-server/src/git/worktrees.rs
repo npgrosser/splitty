@@ -33,9 +33,15 @@ pub(super) fn others(layout: &Layout) -> Vec<Worktree> {
     found
 }
 
-/// The worktree at `root`, whose files are in `git`, if it is still there.
+/// The worktree at `root`, whose files are in `git`, if it is still there and no
+/// other repository in its place.
 fn worktree(root: &Path, git: &Path) -> Option<Worktree> {
-    let path = root.canonicalize().ok()?.to_str()?.to_owned();
+    let root = root.canonicalize().ok()?;
+    let found = Layout::find(&root).ok()?.git.canonicalize().ok()?;
+    if found != git.canonicalize().ok()? {
+        return None;
+    }
+    let path = root.to_str()?.to_owned();
     let head = small_file(&git.join("HEAD")).ok()?;
     let branch = branch_of(&head).filter(|name| branch_name_is_valid(name));
     viewer_path_is_valid(&path).then(|| Worktree {

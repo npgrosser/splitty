@@ -118,8 +118,9 @@ impl Checkouts {
         self.go_on(client);
     }
 
-    /// Asks what waits, as far as there is room.
-    fn go_on(&mut self, client: &Client) {
+    /// Asks what waits, as far as there is room. The service can have lost an
+    /// answer, so this is also due when nothing comes.
+    pub(super) fn go_on(&mut self, client: &Client) {
         self.asked.retain(|(_, sent, _)| sent.elapsed() < TIMEOUT);
         while self.asked.len() < AT_ONCE {
             let Some(question) = self.waiting.pop_front() else {
@@ -132,6 +133,15 @@ impl Checkouts {
                 Ok(id) => self.asked.push((id, Instant::now(), question)),
                 Err(_) => question.fail("not_sent"),
             }
+        }
+    }
+
+    /// As if the answers to all that is asked had been lost long ago.
+    #[cfg(test)]
+    pub(super) fn lose_answers(&mut self) {
+        for (id, sent, _) in &mut self.asked {
+            id.clear();
+            *sent = sent.checked_sub(TIMEOUT).expect("a machine up for longer");
         }
     }
 

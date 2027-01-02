@@ -27,7 +27,8 @@ impl Amount {
     /// The end of a turn and another branch or folder are occasions too.
     fn follow(&mut self, busy: bool, place: Option<(String, String)>) {
         let ended = std::mem::replace(&mut self.busy, busy) && !busy;
-        // A chat that is coming back does not know its folder yet.
+        // A chat that is coming back does not know its folder yet, and then not
+        // the branch there. The numbers stand until it does.
         let other = place.is_some() && self.place != place;
         if other {
             self.place = place;
@@ -53,15 +54,15 @@ impl Panel {
         let branch = self.frame.checkout.as_ref();
         let branch = branch.map(|checkout| checkout.name.clone());
         let busy = self.active() || self.blocked();
-        self.amount.follow(busy, self.folder().zip(branch));
+        let place = self.folder().zip(branch);
+        self.amount.follow(busy, place.clone());
         let awake = self.resume.is_none() && self.restoring.is_none();
-        let place = self.amount.place.as_ref();
         let Some((folder, _)) = place.filter(|_| awake && self.amount.due) else {
             return;
         };
         let (reply, mut answer) = mpsc::channel(1);
         let question = CheckoutQuestion::Summary {
-            directory: folder.clone(),
+            directory: folder,
             base: None,
             reply,
         };
@@ -97,8 +98,32 @@ pub(super) fn in_words(summary: &Summary) -> String {
         1 => "1 file".to_owned(),
         files => format!("{files} files"),
     };
+    let files = match summary.incomplete {
+        true => format!("at least {files}"),
+        false => files,
+    };
     match &summary.standing.since {
         Some(since) => format!("{files} changed since it left {}", since.name),
         None => format!("{files} changed since the last commit"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_words, Summary};
+
+    #[test]
+    fn where_more_can_have_changed_it_says_so() {
+        for (files, incomplete, says) in [
+            (1, false, "1 file changed since the last commit"),
+            (4, true, "at least 4 files changed since the last commit"),
+        ] {
+            let summary = Summary {
+                files,
+                incomplete,
+                ..Default::default()
+            };
+            assert_eq!(in_words(&summary), says);
+        }
     }
 }

@@ -872,8 +872,9 @@ pub fn reduce_screen(
             staged,
             base,
             branch,
+            directory,
         } => {
-            let other = other_comparison(&state, &pane_id, staged, base, branch)?;
+            let other = other_comparison(&state, &pane_id, staged, base, branch, directory)?;
             (reduce_set_comparison(state, &pane_id, other)?, vec![])
         }
 
@@ -1479,12 +1480,13 @@ fn reduce_set_comparison(
     pane_id: &PaneId,
     comparison: Comparison,
 ) -> Result<ScreenState, MuxError> {
-    let title = comparison.title();
+    let (title, cwd) = (comparison.title(), comparison.directory.clone());
     let viewer = viewer_mut(&mut state, pane_id)?;
     viewer.source = comparison.source();
     viewer.revision += 1;
     if let Some(pane) = state.panes.get_mut(pane_id) {
         pane.title = Some(title);
+        pane.cwd = Some(cwd);
     }
     Ok(state)
 }
@@ -8322,11 +8324,18 @@ mod tests {
         let error = refused(serde_json::from_value(op).expect("wire op"));
         assert!(matches!(error, MuxError::NotAComparison(_)), "{error}");
 
-        // The pane keeps its directory: another one is another review.
-        let op = set(serde_json::json!({"directory": "/w/other", "branch": true}));
+        // The service names the top folder of the checkout.
+        let op = set(serde_json::json!({"directory": "/w", "branch": true}));
         store.dispatch_screen(&screen_id, op).expect("the branch");
         let after = store.get_screen(&screen_id).expect("screen");
-        assert_eq!(viewer_of(&after, "v1").source, branch.source());
+        let top = Comparison {
+            directory: "/w".into(),
+            ..branch
+        };
+        let pane = &after.panes[&PaneId::from("v1")];
+        assert_eq!(pane.cwd.as_deref(), Some("/w"));
+        assert_eq!(pane.title, Some(top.title()));
+        assert_eq!(viewer_of(&after, "v1").source, top.source());
     }
 
     /// viewer-panes, Reopening A File (A revised plan, Another title): with

@@ -389,11 +389,11 @@ impl Reads {
                     let request = changes.expect("changes read");
                     match source {
                         ViewerSource::File { path, more } if more.is_empty() => {
-                            tokio::task::spawn_blocking(move || {
+                            git::in_time(permit, move || {
                                 changes::read(&path, browse.as_ref(), &request, &at, &budget)
                             })
                             .await
-                            .unwrap_or(Answer::Failed(Code::Unreadable))
+                            .unwrap_or_else(|error| Answer::Failed(error.into()))
                         }
                         _ => Answer::Failed(Code::Invalid),
                     }
@@ -431,7 +431,7 @@ impl Reads {
                     }
                 }
                 Some(source @ ViewerSource::Text { diff: Some(_), .. }) if picture == 0 => {
-                    tokio::task::spawn_blocking(move || {
+                    git::in_time(permit, move || {
                         let (version, bytes, _lease) = match whole_document(&source, &budget) {
                             Ok(doc) => doc,
                             Err(code) => return Answer::Failed(code),
@@ -443,7 +443,7 @@ impl Reads {
                         })
                     })
                     .await
-                    .unwrap_or(Answer::Failed(Code::Unreadable))
+                    .unwrap_or_else(|error| Answer::Failed(error.into()))
                 }
                 Some(ViewerSource::Text { text, .. }) if picture == 0 => {
                     read_text(&at, &text, &budget)
@@ -457,8 +457,8 @@ impl Reads {
                     }
                 },
             };
+            // The permit ends here, or with Git, which can take longer.
             send(&sender, &request_id, answer);
-            drop(permit);
         });
     }
 }
@@ -556,12 +556,17 @@ impl Reads {
         tokio::spawn(async move {
             let budget = sender.context().budget;
             let request_id = request.request_id.clone();
-            let answer =
-                tokio::task::spawn_blocking(move || answer_whole(&request, &record, &budget))
-                    .await
-                    .unwrap_or(Answer::Failed(Code::Unreadable));
+            let is_comparison = record.source.comparison().is_some();
+            let work = move || answer_whole(&request, &record, &budget);
+            let answer = if is_comparison {
+                let answer = git::in_time(permit, work).await;
+                answer.unwrap_or_else(|error| Answer::Failed(error.into()))
+            } else {
+                let answer = tokio::task::spawn_blocking(work).await;
+                answer.unwrap_or(Answer::Failed(Code::Unreadable))
+            };
+            // The permit ends here, or with Git, which can take longer.
             send(&sender, &request_id, answer);
-            drop(permit);
         });
     }
 }

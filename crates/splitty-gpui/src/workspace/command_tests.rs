@@ -7036,7 +7036,7 @@ fn the_branch_in_a_chat_says_how_much_has_changed_on_it() {
                     let change = |f: &mut Frame| {
                         f.sessions[0].cwd = Some("/w/fix".into());
                         f.sessions[0].state.status = status;
-                        f.checkout = Some(Checkout {
+                        f.checkout = (!branch.is_empty()).then(|| Checkout {
                             name: branch.into(),
                             detached: false,
                         });
@@ -7132,6 +7132,23 @@ fn the_branch_in_a_chat_says_how_much_has_changed_on_it() {
             panic!("one question");
         };
         assert!(!answer(window, reply, Ok(counted(0))));
+
+        // A turn ends while nobody knows what is checked out there, as when a
+        // chat has come back. What is known from before stands and is no answer.
+        for status in [Status::Busy, Status::Idle] {
+            show(window, "fix", status);
+        }
+        let [(_, reply)] = &asked()[..] else {
+            panic!("one question");
+        };
+        assert!(answer(window, reply, Ok(counted(2))));
+        for status in [Status::Busy, Status::Idle] {
+            show(window, "", status);
+        }
+        assert!(asked().is_empty(), "there is no branch to ask about");
+        show(window, "fix", Status::Idle);
+        assert!(window.debug_bounds("agent-branch-amount").is_some());
+        assert_eq!(asked().len(), 1);
     });
 }
 

@@ -8,9 +8,9 @@
 use repository::{branch_of, Layout, Repository};
 use serde_json::Value;
 use splitty_core::mux::diff::{
-    branch_name_is_valid, commit_id_is_valid, Comparison, Heading, Standing,
+    branch_name_is_valid, commit_id_is_valid, Comparison, Heading, Standing, MAX_FILES,
 };
-use splitty_core::mux::viewer_path_is_valid;
+use splitty_core::mux::{viewer_path_is_valid, Store, ViewerSource};
 use splitty_core::protocol::changes::{
     locate, Changed, FileChange, FolderChanges, Fork, Status, MAX_CHANGES,
 };
@@ -103,17 +103,25 @@ struct Found {
     untracked: bool,
 }
 
-/// New files that are only named in a comparison.
-type Named = Vec<(Vec<u8>, LeftOut)>;
+/// The new files that Git does not compare.
+#[derive(Default)]
+struct Rest {
+    /// Those that a comparison names.
+    named: BTreeMap<Vec<u8>, LeftOut>,
+    /// How many more there are.
+    unlisted: usize,
+    /// How many folders cannot be read.
+    unreadable: usize,
+}
 
 impl Repository {
     async fn compare(&self, diff: &Comparison) -> Result<Vec<u8>, Error> {
         let mut heading = Heading::default();
-        let mut named = Named::new();
+        let mut rest = Rest::default();
         let against = if diff.branch {
             let start = self.start_at(diff.base.as_deref()).await?;
             heading.standing = start.standing;
-            named = self.add_new_files().await?;
+            rest = self.add_new_files(&start.commit).await?;
             Some(start.commit)
         } else if let Some(base) = &diff.base {
             Some(self.commit(base).await?)
@@ -128,14 +136,16 @@ impl Repository {
         self.each(&args, b'\n', |line| patch.line(line)).await?;
         if !diff.branch && !diff.staged {
             let others = ["ls-files", "--others", "--exclude-standard", "--"];
-            self.each(&others, b'\n', |name| {
+            let name = |name: &[u8]| {
                 patch.new_file(name.strip_suffix(b"\n").unwrap_or(name), None);
-            })
-            .await?;
+            };
+            rest.unreadable = self.each(&others, b'\n', name).await?;
         }
-        for (name, left_out) in named {
+        for (name, left_out) in rest.named {
             patch.new_file(&quoted(&name), Some(left_out));
         }
+        heading.unlisted = rest.unlisted;
+        heading.unreadable = rest.unreadable;
         Ok(patch.finish(heading))
     }
 
@@ -150,48 +160,72 @@ impl Repository {
             .ok_or(Error::Unknown)
     }
 
-    /// Has Git compare the new files too, except for those that are returned.
-    async fn add_new_files(&self) -> Result<Named, Error> {
-        let (mut new, mut named) = (Vec::new(), Named::new());
+    /// Has Git compare the new files with `commit` too, except for the rest.
+    async fn add_new_files(&self, commit: &str) -> Result<Rest, Error> {
+        let (mut new, mut rest) = (Vec::new(), Rest::default());
         let mut room = patch::CHANGES_BYTES as u64;
+        let mut room_for_names = patch::NAMES_BYTES;
         let args = ["ls-files", "--others", "--exclude-standard", "-z", "--"];
-        self.each(&args, 0, |name| {
+        let take = |name: &[u8]| {
             let name = name.strip_suffix(b"\0").unwrap_or(name);
             let path = self.layout.path(name);
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 return;
             };
             let left_out = if meta.is_dir() {
-                Some(LeftOut::Repository)
+                LeftOut::Repository
             } else if meta.len() > patch::FILE_BYTES as u64 {
-                Some(LeftOut::TooLarge)
+                LeftOut::TooLarge
             } else if new.len() == MAX_NEW || meta.len() > room {
-                Some(LeftOut::NoRoom)
-            } else if meta.is_file() && repository::readable(&path).is_none() {
+                LeftOut::NoRoom
+            } else if !repository::readable(&path) {
                 // Git would give up on all of them.
-                Some(LeftOut::Unreadable)
+                LeftOut::Unreadable
             } else {
                 room -= meta.len();
-                new.push(name.to_vec());
-                None
+                return new.push(name.to_vec());
             };
-            named.extend(left_out.map(|left_out| (name.to_vec(), left_out)));
-        })
-        .await?;
+            if rest.named.len() < MAX_FILES && name.len() <= room_for_names {
+                room_for_names -= name.len();
+                rest.named.insert(name.to_vec(), left_out);
+            } else {
+                rest.unlisted += 1;
+            }
+        };
+        rest.unreadable = self.each(&args, 0, take).await?;
+        // One that was only taken out of the index is in the commit. Git has to
+        // compare it, or it counts twice: as deleted and as new.
+        let is_for_size = |why: &LeftOut| matches!(why, LeftOut::TooLarge | LeftOut::NoRoom);
+        if rest.named.values().any(is_for_size) {
+            let mut args = DIFF.to_vec();
+            args.extend(["--no-renames", "--name-only", "-z"]);
+            args.extend(["--cached", "--diff-filter=D", commit, "--"]);
+            self.each(&args, 0, |name| {
+                let name = name.strip_suffix(b"\0").unwrap_or(name);
+                if rest.named.get(name).is_some_and(is_for_size)
+                    && repository::readable(&self.layout.path(name))
+                {
+                    rest.named.remove(name);
+                    new.push(name.to_vec());
+                }
+            })
+            .await?;
+        }
         let new: Vec<_> = new.iter().map(Vec::as_slice).collect();
         self.add(&new).await?;
-        Ok(named)
+        Ok(rest)
     }
 
     async fn summary(&self, base: Option<&str>) -> Result<Summary, Error> {
         let start = self.start_at(base).await?;
-        let named = self.add_new_files().await?;
+        let rest = self.add_new_files(&start.commit).await?;
         let mut args = DIFF.to_vec();
         args.extend(RENAMES);
         args.extend(["--numstat", "-z", &start.commit, "--"]);
         let mut summary = Summary {
             standing: start.standing,
-            files: named.len(),
+            files: rest.named.len() + rest.unlisted,
+            incomplete: rest.unreadable > 0,
             ..Default::default()
         };
         // Both names of a file that has moved follow by themselves.
@@ -429,13 +463,15 @@ fn folder(directory: &str) -> Result<PathBuf, Error> {
     }
 }
 
-/// Does `work` in the repository within ten seconds.
+/// Does `work` within ten seconds in the repository that `find` finds. Looking
+/// for it takes one of the places of `limit` too.
 fn within<T>(
-    layout: Layout,
     limit: &'static Semaphore,
+    find: impl FnOnce() -> Result<Layout, Error>,
     work: impl AsyncFnOnce(Repository) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let _permit = limit.try_acquire().map_err(|_| Error::Busy)?;
+    let layout = find()?;
     tokio::runtime::Handle::current().block_on(async {
         let work = async { work(Repository::open(layout).await?).await };
         tokio::time::timeout(Duration::from_secs(10), work)
@@ -444,18 +480,53 @@ fn within<T>(
     })
 }
 
+/// The repository around `directory`.
+fn around(directory: &str) -> Result<Layout, Error> {
+    Layout::find(&folder(directory)?)
+}
+
+/// Does `work`, which asks this module, off the workers of the runtime. A file
+/// system that no longer answers can hold it up for ever. Whoever waits hears
+/// so, and `held` stays taken until it is done.
+pub(crate) async fn in_time<T: Send + 'static>(
+    held: impl Send + 'static,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        work()
+    });
+    // Git itself has ten seconds.
+    match tokio::time::timeout(Duration::from_secs(15), work).await {
+        Ok(done) => done.map_err(|_| Error::Git),
+        Err(_) => Err(Error::TimedOut),
+    }
+}
+
 /// The top folder of the checkout around `directory`.
 pub(crate) fn top(directory: &str) -> Option<String> {
-    let top = Layout::find(&folder(directory).ok()?).ok()?.root;
+    let top = around(directory).ok()?.root;
     (top.to_str().map(str::to_owned)).filter(|path| viewer_path_is_valid(path))
 }
 
-/// Has an operation that opens the review of a branch name the [`top`] folder,
-/// wherever in the checkout it is opened. The review is about all of it, so
-/// there is one, with one set of comments.
-pub(crate) async fn at_top(op: &mut Value) {
-    let source = op.get("source").filter(|source| source["branch"] == true);
-    let directory = source.and_then(|source| source["directory"].as_str());
+/// Has an operation that opens the review of a branch, or makes one of another
+/// comparison, name the [`top`] folder, wherever in the checkout it begins. The
+/// review is about all of it, so there is one, with one set of comments.
+pub(crate) async fn at_top(op: &mut Value, store: &Store) {
+    let asked = if op["type"] == "set_comparison" {
+        // The folder is that of the pane, whatever the operation says.
+        let pane = op["paneId"].as_str();
+        let shown = pane.and_then(|pane| store.viewer_source(&pane.into()));
+        let shown = shown.as_ref().and_then(ViewerSource::comparison);
+        op["directory"] = shown.map(|shown| shown.directory.clone()).into();
+        op
+    } else if let Some(source) = op.get_mut("source") {
+        source
+    } else {
+        return;
+    };
+    let is_branch = asked["branch"] == true;
+    let directory = asked["directory"].as_str().filter(|_| is_branch);
     let Some(directory) = directory.filter(|path| viewer_path_is_valid(path)) else {
         return;
     };
@@ -464,14 +535,14 @@ pub(crate) async fn at_top(op: &mut Value) {
     // What is wrong with a folder the comparison says. One that does not answer
     // must not hold up the other operations.
     if let Ok(Ok(Some(top))) = tokio::time::timeout(Duration::from_secs(1), top).await {
-        op["source"]["directory"] = top.into();
+        asked["directory"] = top.into();
     }
 }
 
 /// The patch of a comparison, which is valid, with its heading.
 pub(crate) fn compare(diff: &Comparison) -> Result<Vec<u8>, Error> {
-    let layout = Layout::find(&folder(&diff.directory)?)?;
-    within(layout, &COMPARING, async |repository| {
+    let find = || around(&diff.directory);
+    within(&COMPARING, find, async |repository| {
         repository.compare(diff).await
     })
 }
@@ -494,10 +565,14 @@ pub(crate) fn file_change(
         .ok()
         .and_then(Path::to_str)
         .ok_or(Error::Unreadable)?;
-    let change = within(layout.clone(), &MARKING, async |repository| {
-        let (since, _) = repository.since(since).await?;
-        repository.file_change(&since, name).await
-    })?;
+    let change = within(
+        &MARKING,
+        || Ok(layout.clone()),
+        async |repository| {
+            let (since, _) = repository.since(since).await?;
+            repository.file_change(&since, name).await
+        },
+    )?;
     let unchanged = FileChange {
         status: Status::Unchanged,
         patch: None,
@@ -511,23 +586,19 @@ pub(crate) fn folder_changes(
     directory: &str,
     since: Option<&Fork>,
 ) -> Result<FolderChanges, Error> {
-    let path = folder(directory)?;
-    let layout = Layout::find(&path)?;
-    let below = path
-        .strip_prefix(&layout.root)
-        .ok()
-        .and_then(Path::to_str)
-        .ok_or(Error::Unreadable)?
-        .to_owned();
-    let head = layout.head()?;
-    let ((found, whole), mut standing) = within(layout, &MARKING, async |repository| {
-        let (since, standing) = repository.since(since).await?;
-        let path = if below.is_empty() { "." } else { &below };
-        Ok((repository.changed(&since, path).await?, standing))
-    })?;
-    standing.branch = branch_of(&head)
-        .filter(|name| branch_name_is_valid(name))
-        .map(str::to_owned);
+    let ask = async |repository: Repository| {
+        let path = folder(directory)?;
+        let below = path.strip_prefix(&repository.layout.root).ok();
+        let below = below.and_then(Path::to_str).ok_or(Error::Unreadable)?;
+        let (since, mut standing) = repository.since(since).await?;
+        standing.branch = branch_of(&repository.layout.head()?)
+            .filter(|name| branch_name_is_valid(name))
+            .map(str::to_owned);
+        let path = if below.is_empty() { "." } else { below };
+        let found = repository.changed(&since, path).await?;
+        Ok((found, standing, below.to_owned()))
+    };
+    let ((found, whole), standing, below) = within(&MARKING, || around(directory), ask)?;
     let mut entries = BTreeMap::new();
     let mut incomplete = !whole;
     let mut left = MAX_NAMES;
@@ -565,22 +636,24 @@ pub(crate) fn folder_changes(
 
 /// How much the comparison of a branch in `directory` would show.
 pub(crate) fn summary(directory: &str, base: Option<&str>) -> Result<Summary, Error> {
-    let layout = Layout::find(&folder(directory)?)?;
-    within(layout, &ASKING, async |repository| {
-        repository.summary(base).await
-    })
+    within(
+        &ASKING,
+        || around(directory),
+        async |repository| repository.summary(base).await,
+    )
 }
 
 /// The branches that the checkout around `directory` can be compared with, and
 /// the other worktrees of its repository.
 pub(crate) fn choices(directory: &str) -> Result<Choices, Error> {
-    let layout = Layout::find(&folder(directory)?)?;
-    let worktrees = worktrees::others(&layout);
-    let branches = within(layout, &ASKING, async |repository| {
-        repository.branches().await
-    })?;
-    Ok(Choices {
-        branches,
-        worktrees,
-    })
+    within(
+        &ASKING,
+        || around(directory),
+        async |repository| {
+            Ok(Choices {
+                branches: repository.branches().await?,
+                worktrees: worktrees::others(&repository.layout),
+            })
+        },
+    )
 }

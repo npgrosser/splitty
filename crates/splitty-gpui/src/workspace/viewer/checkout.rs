@@ -21,6 +21,8 @@ pub(in crate::workspace) enum Start {
 /// The branches and worktrees to choose from, for a pane.
 pub(in crate::workspace) struct Starts {
     key: PaneKey,
+    /// The connection that was asked.
+    source: SourceToken,
     /// The branch that is checked out. It is nothing to compare with.
     branch: Option<String>,
     is_review: bool,
@@ -49,7 +51,7 @@ impl Starts {
         let Some(Ok(found)) = &self.found else {
             return Vec::new();
         };
-        let start = |start| PaletteCommand::Start(self.key.clone(), start);
+        let start = |start| PaletteCommand::Start(self.key.clone(), self.source, start);
         let worktrees = found.worktrees.iter().filter(|_| self.is_review);
         let worktrees = worktrees.map(|worktree| PaletteEntry {
             label: worktree
@@ -93,11 +95,23 @@ fn commits(count: u32) -> String {
 }
 
 fn changed_files(count: usize, is_partial: bool) -> String {
-    match count {
-        _ if is_partial => format!("More than {count} changed files"),
-        0 => "No changed files".into(),
+    let files = match count {
+        0 if is_partial => return "Not everything can be read".into(),
+        0 => return "No changed files".into(),
         1 => "1 changed file".into(),
         _ => format!("{count} changed files"),
+    };
+    match is_partial {
+        true => format!("At least {files}"),
+        false => files,
+    }
+}
+
+fn unreadable(folders: usize) -> Option<String> {
+    match folders {
+        0 => None,
+        1 => Some("1 folder cannot be read".into()),
+        more => Some(format!("{more} folders cannot be read")),
     }
 }
 
@@ -144,7 +158,7 @@ fn branch_label(standing: &Standing) -> [AnyElement; 2] {
     ]
 }
 
-/// How far both branches have gone since, and what has no room in the list.
+/// How far both branches have gone since, and what is missing in the list.
 pub(super) fn facts(heading: &Heading, left_out: usize) -> Vec<String> {
     let since = heading.standing.since.as_ref();
     let ahead = since.filter(|since| since.ahead > 0);
@@ -163,6 +177,7 @@ pub(super) fn facts(heading: &Heading, left_out: usize) -> Vec<String> {
         .chain(behind.map(|since| format!("{} has {} more", since.name, commits(since.behind))))
         .chain(left_out)
         .chain(unlisted)
+        .chain(unreadable(heading.unreadable))
         .collect()
 }
 
@@ -420,13 +435,24 @@ impl Workspace {
         )
     }
 
-    /// Has a pane compare with something else.
-    pub(in crate::workspace) fn start_at(
+    /// Has a pane compare with what was chosen in the list. Branches and folders
+    /// of an earlier connection can be others by now.
+    pub(in crate::workspace) fn start_chosen(
         &mut self,
         key: &PaneKey,
+        source: SourceToken,
         start: Start,
         cx: &mut Context<Self>,
     ) {
+        if self.compared(key).is_some_and(|it| it.source == source) {
+            return self.start_at(key, start, cx);
+        }
+        self.status = "The connection has changed; open the list again".into();
+        cx.notify();
+    }
+
+    /// Has a pane compare with something else.
+    fn start_at(&mut self, key: &PaneKey, start: Start, cx: &mut Context<Self>) {
         let Some(compared) = self.compared(key) else {
             return;
         };
@@ -483,6 +509,7 @@ impl Workspace {
         });
         let starts = Starts {
             key: key.clone(),
+            source: compared.source,
             branch: compared.standing.and_then(|standing| standing.branch),
             is_review: compared.is_review,
             found: None,
@@ -503,7 +530,9 @@ impl Workspace {
         let compared = self.compared(key);
         let of_branch = compared.is_some_and(|compared| compared.base.is_some());
         let standing = &heading.standing;
+        let missing = unreadable(heading.unreadable);
         let says = match &standing.since {
+            _ if missing.is_some() => "No changes were found".into(),
             _ if !of_branch => "No changes to show".into(),
             None => "Nothing has changed since the last commit".into(),
             Some(since) if since.ahead == 0 => {
@@ -528,6 +557,11 @@ impl Workspace {
             .p_4()
             .text_color(cx.theme().muted_foreground)
             .child(says)
+            .children(missing.map(|missing| {
+                div()
+                    .debug_selector(|| "comparison-unreadable".into())
+                    .child(missing)
+            }))
             .children(others)
             .into_any_element()
     }
@@ -601,25 +635,29 @@ mod tests {
             (0, false, "No changed files"),
             (1, false, "1 changed file"),
             (12, false, "12 changed files"),
-            (2048, true, "More than 2048 changed files"),
+            (0, true, "Not everything can be read"),
+            (1, true, "At least 1 changed file"),
+            (2048, true, "At least 2048 changed files"),
         ] {
             assert_eq!(changed_files(count, is_partial), says);
         }
 
-        let facts = |ahead, behind, left_out, unlisted| {
+        let facts = |ahead, behind, left_out, unlisted, unreadable| {
             let heading = Heading {
                 standing: standing(ahead, behind),
                 unlisted,
+                unreadable,
             };
             facts(&heading, left_out)
         };
-        assert_eq!(facts(1, 0, 0, 0), ["1 commit"]);
+        assert_eq!(facts(1, 0, 0, 0, 0), ["1 commit"]);
         assert_eq!(
-            facts(0, 2, 3, 1),
+            facts(0, 2, 3, 1, 1),
             [
                 "main has 2 commits more",
                 "3 files are not shown",
-                "1 more file is not listed"
+                "1 more file is not listed",
+                "1 folder cannot be read"
             ]
         );
     }

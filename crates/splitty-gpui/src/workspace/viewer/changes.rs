@@ -863,5 +863,14 @@ mod tests {
         assert_eq!(marks(regained, 1), [(0, Modified, 3)]);
         // Nothing is left to mark.
         assert!(marks("--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-a\n", 0).is_empty());
+        // All of a file that was a link before.
+        let was = "diff --git a/x b/x\ndeleted file mode 120000\n--- a/x\n+++ /dev/null\n\
+                   @@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n";
+        let is = "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n\
+                  @@ -0,0 +1,2 @@\n+one\n+two\n";
+        assert_eq!(
+            marks(&format!("{was}{is}"), 2),
+            [(0, Added, 12), (1, Added, 12)]
+        );
     }
 }

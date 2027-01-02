@@ -248,7 +248,8 @@ Add `--split` to place the viewer beside the terminal. **Refresh** reads Git aga
 With `--branch` new files come with their content, otherwise only with their names. A
 file with more than 2 MiB of changes is named without them, and so are files that
 no longer fit into the 8 MiB and 200,000 lines of a comparison. The line above the
-files says how many those are. Git must be installed on the terminal's machine.
+files says how many those are, and how many folders cannot be read, such as the data
+of a container. Git must be installed on the terminal's machine.
 The viewer compares a private copy of the index (up to 64 MiB). It shows changes to
 submodule commits and skips edits inside submodules. Repository ignore files and
 `.git/info/exclude` apply. Global excludes, configured filters and config includes are skipped.

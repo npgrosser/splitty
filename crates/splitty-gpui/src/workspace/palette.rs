@@ -16,8 +16,9 @@ pub(super) enum PaletteCommand {
     Run(KeyCommand),
     /// The address that was typed in place of a command.
     OpenPage(WebUrl),
-    /// Compare a pane with this.
-    Start(PaneKey, Start),
+    /// Compare a pane with this, which its service has named over this
+    /// connection.
+    Start(PaneKey, SourceToken, Start),
 }
 
 pub(super) struct PaletteEntry {
@@ -325,7 +326,9 @@ impl Workspace {
                     self.open_page_in_use(&pane, address, cx);
                 }
             }
-            PaletteCommand::Start(pane, start) => self.start_at(&pane, start, cx),
+            PaletteCommand::Start(pane, source, start) => {
+                self.start_chosen(&pane, source, start, cx)
+            }
         }
     }
 

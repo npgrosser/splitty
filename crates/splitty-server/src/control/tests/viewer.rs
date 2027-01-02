@@ -390,8 +390,8 @@ async fn splitty_open_shows_a_file_as_a_tab_again_in_the_same_pane_or_beside_its
     assert!(screen.panes[&beside[0]].viewer.is_some());
 }
 
-/// viewer-panes, Comparisons From A Branch (From a folder inside): a command and
-/// a window.
+/// viewer-panes, Comparisons From A Branch (From a folder inside): a command, a
+/// window, and a pane that compared something else in that folder.
 #[tokio::test]
 async fn a_checkout_has_one_review_wherever_it_is_opened() {
     let repo = crate::git::testing::Repo::new();
@@ -405,32 +405,45 @@ async fn a_checkout_has_one_review_wherever_it_is_opened() {
         crate::control::build_control_router(served.state.service.clone()),
     );
     let inside = repo.root.join("src");
-    let prepare = crate::cli::viewer::prepare_diff;
-    let request = prepare(&inside, None, false, true, "s1", "p1", false).expect("request");
-    crate::cli::viewer::submit(&server, &request)
-        .await
-        .expect("opened");
+    let command = async |branch: bool| {
+        let prepare = crate::cli::viewer::prepare_diff;
+        let request = prepare(&inside, None, false, branch, "s1", "p1", false).expect("request");
+        let sent = crate::cli::viewer::submit(&server, &request);
+        sent.await.expect("opened");
+    };
     let mut socket = served.open_local().await;
+    let mut window = async |op: serde_json::Value| {
+        let op = json!({"type": "mux.op", "screenId": "s1", "op": op});
+        let op = Message::Text(op.to_string());
+        socket.send(op).await.expect("send");
+        // The answer comes after the operation.
+        let question = json!({"type": "git.summary", "requestId": "s", "directory": inside});
+        let summary = read(&mut socket, question).await;
+        assert_eq!(summary["type"], "git.summarized", "{summary}");
+    };
+    let reviews = || {
+        let screen = served.state.mux_store.get_screen(&ScreenId::from("s1"));
+        let panes = screen.expect("screen").panes.into_values();
+        panes
+            .filter_map(|pane| Some((pane.id, pane.viewer?)))
+            .map(|(pane, viewer)| {
+                let comparison = viewer.source.comparison().expect("a comparison");
+                let directory = std::path::PathBuf::from(&comparison.directory);
+                (pane, directory, viewer.revision)
+            })
+            .collect::<Vec<_>>()
+    };
+    command(false).await;
+    let (pane, directory, _) = reviews().remove(0);
+    assert_eq!(directory, inside);
+    // Of which folder is not for the window to say.
+    window(json!({"type": "set_comparison", "paneId": pane, "branch": true, "directory": "/x"}))
+        .await;
+    assert_eq!(reviews(), [(pane.clone(), repo.root.clone(), 2)]);
+    command(true).await;
     let source = json!({"kind": "diff", "directory": repo.root, "branch": true});
-    let op = json!({"type": "open_viewer", "paneId": "p1", "source": source});
-    let op = json!({"type": "mux.op", "screenId": "s1", "op": op});
-    let op = Message::Text(op.to_string());
-    socket.send(op).await.expect("send");
-    // The answer comes after the operation.
-    let question = json!({"type": "git.summary", "requestId": "s", "directory": inside});
-    let summary = read(&mut socket, question).await;
-    assert_eq!(summary["type"], "git.summarized", "{summary}");
-    let screen = served.state.mux_store.get_screen(&ScreenId::from("s1"));
-    let panes = screen.expect("screen").panes;
-    let reviews: Vec<_> = (panes.values())
-        .filter_map(|pane| pane.viewer.as_ref())
-        .map(|viewer| {
-            let comparison = viewer.source.comparison().expect("a comparison");
-            (comparison.directory.clone(), viewer.revision)
-        })
-        .collect();
-    let root = repo.root.to_str().expect("UTF-8 path").to_owned();
-    assert_eq!(reviews, [(root, 2)]);
+    window(json!({"type": "open_viewer", "paneId": "p1", "source": source})).await;
+    assert_eq!(reviews(), [(pane, repo.root.clone(), 4)]);
 }
 
 /// cli, Open In A Viewer Pane: a server that does not know `open_viewer`

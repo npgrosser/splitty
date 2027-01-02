@@ -2,6 +2,7 @@
 //! file whose changes have no room keeps its name, so one generated file hides
 //! no other.
 use splitty_core::mux::diff::{Heading, LEFT_OUT, MAX_FILES, MAX_LINES};
+use std::borrow::Cow;
 
 /// The most changes of one file, in bytes.
 pub(super) const FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -11,7 +12,7 @@ const ALL_BYTES: usize = 8 * 1024 * 1024;
 const HEADING_BYTES: usize = 8 * 1024;
 const HEADING_LINES: usize = 16;
 /// Kept for the names of files whose changes find no room.
-const NAMES_BYTES: usize = 1024 * 1024;
+pub(super) const NAMES_BYTES: usize = 1024 * 1024;
 const NAMES_LINES: usize = 4 * MAX_FILES;
 /// The most changes of all files.
 pub(super) const CHANGES_BYTES: usize = ALL_BYTES - HEADING_BYTES - NAMES_BYTES;
@@ -62,6 +63,7 @@ impl Patch {
     /// every line begins with a character of its own, so that none passes for
     /// the header of another file.
     pub(super) fn line(&mut self, line: &[u8]) {
+        let line = &*in_one_piece(line);
         if line.starts_with(b"diff --") {
             self.end_file();
             self.section = Some(Section::default());
@@ -140,11 +142,31 @@ impl Patch {
 
     pub(super) fn finish(mut self, mut heading: Heading) -> Vec<u8> {
         self.end_file();
-        heading.unlisted = self.unlisted;
+        heading.unlisted += self.unlisted;
         let mut text = heading.write().into_bytes();
         text.append(&mut self.text);
         text
     }
+}
+
+/// `line` with the pictures of a carriage return and of a NUL in place of both.
+/// A reader of the patch would begin another line there, or take all of it for
+/// something binary. At the end, a carriage return belongs to the line break.
+fn in_one_piece(line: &[u8]) -> Cow<'_, [u8]> {
+    let text = line.strip_suffix(b"\r\n").unwrap_or(line);
+    if !text.iter().any(|byte| matches!(byte, b'\r' | 0)) {
+        return line.into();
+    }
+    let mut whole = Vec::with_capacity(line.len() + 16);
+    for byte in text {
+        match byte {
+            b'\r' => whole.extend_from_slice("\u{240d}".as_bytes()),
+            0 => whole.extend_from_slice("\u{2400}".as_bytes()),
+            byte => whole.push(*byte),
+        }
+    }
+    whole.extend_from_slice(&line[text.len()..]);
+    whole.into()
 }
 
 /// `name` the way Git writes one that holds a quote, a backslash or a control
@@ -174,6 +196,7 @@ pub(super) fn quoted(name: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use splitty_core::mux::diff::Patch as Read;
+    use splitty_core::mux::viewer_source_text;
 
     fn section(name: &str, added: usize, width: usize) -> String {
         let line = format!("+{}\n", "x".repeat(width));
@@ -299,6 +322,28 @@ mod tests {
         patch.new_file(b"newer", None);
         let (_, files, unlisted) = read(patch);
         assert_eq!((files.files.len(), unlisted), (MAX_FILES, 2));
+    }
+
+    /// viewer-panes, Reading diffs (A line with control characters).
+    #[test]
+    fn a_line_stays_in_one_piece_whatever_it_holds() {
+        let mut patch = Patch::default();
+        feed(
+            &mut patch,
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n\
+             -one\r\n+one\rtwo\0\r\n+three\r\r\n",
+        );
+        feed(&mut patch, &section("b", 1, 1));
+        let (text, _, _) = read(patch);
+        // As whoever shows it has it.
+        let text = viewer_source_text(text.as_bytes());
+        let lines = "\n-one\n+one\u{240d}two\u{2400}\n+three\u{240d}\ndiff";
+        assert!(text.contains(lines), "{text:?}");
+        let files = Read::parse(&text).expect("readable");
+        let found: Vec<_> = (files.files.iter())
+            .map(|file| (file.name(), file.added, file.removed))
+            .collect();
+        assert_eq!(found, [("a", 2, 1), ("b", 1, 0)]);
     }
 
     #[test]
